@@ -23,6 +23,10 @@ def test_corrections_delete_cleans_legacy_before_using_held_current_lock(monkeyp
     receipt = {"kept": True}
     monkeypatch.setattr(lifecycle, "ProjectRecord", lambda one: SimpleNamespace(root=root))
     monkeypatch.setattr(lifecycle.shutil, "rmtree", lambda path: seen.append("legacy-folder"))
+    # LEAD NOTE (w4c fu5, 2026-12-10): root presence is now an lstat probe through g6.core.fs_probe, which no
+    # longer calls the double's exists(); the same True answer for this root moves to that seam (M1).
+    real_exists = lifecycle._fs_probe.exists
+    monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda path: True if path is root else real_exists(path))
 
     def old(one, **kwargs):
         assert one == project.legacy

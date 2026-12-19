@@ -85,7 +85,7 @@ def test_replay_card_reads_current_custody(home, tmp_path, monkeypatch):
     monkeypatch.setattr(completion_hook, "folder", lambda _: session)
     monkeypatch.setattr(completion_loop, "_held", lambda _: nullcontext())
     monkeypatch.setattr(review_loop, "_asked", lambda *a: {"repo": str(repo), "task": "fixture task", "base": "HEAD"})
-    monkeypatch.setattr(completion_loop, "_load", lambda _: state)
+    monkeypatch.setattr(completion_loop, "_load", lambda _, **__: state)
     monkeypatch.setattr(completion_loop, "advance", lambda *a, **k: completion_loop.Step(
         "stop", saved, ending="open", note=completion_loop.ALREADY_ENDED))
     kept = review_loop._step(str(repo), "fixture task", "session")

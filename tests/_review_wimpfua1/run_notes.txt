@@ -1,0 +1,144 @@
+Adversarial follow-up review 1: installer lane, 2026-12-09
+Range: 8fbc8bd11971139c56e786c74535c0861377db95..6aedec9e1a353c31d526399275abbac96973b815
+
+1. Verdict: REQUEST CHANGES. Four must-close findings reproduced by new tests
+on 6aedec9e. All four also have a failing reproduction on 8fbc8bd1; these are
+remaining repair-claim gaps, not claims that the range introduced each bug.
+No production edits, commits, network, model calls or host-program execution.
+All test homes, snapshots, state and output are under tests/_review_wimpfua1/.
+
+2. Findings (all new nodes are in test_installer.py at snapshot root).
+
+FUA1 [P1, must-close]: Windows extended-length spelling splits receipt AND lock.
+Nodes:
+  test_extended_length_spelling_uses_same_receipt
+    Failure: test_installer.py:100, assert code == 0; actual 2.
+  test_extended_length_alias_cannot_install_through_live_lock
+    Failure: test_installer.py:125, assert target.read_bytes() == before.
+Both spellings pass os.path.samefile. Installing through C:\... then removing
+through \\?\C:\... cannot find the installed receipt. More seriously, a real
+second Python process using the extended spelling successfully replaces the
+settings while the first spelling's settings_lock is held.
+Cause: src/g6/cli/setup.py:244 hashes normcase(str(target.resolve()));
+src/g6/cli/_statusline_lock.py:12 does the same for the directory. resolve
+retains an explicitly supplied extended-length prefix, so the same file gets
+two independent receipt namespaces and two independent locks.
+8fbc8bd1: receipt-spelling node FAILS with exit 2; live-lock node SKIPS because
+the baseline has no installer lock. The alias/keying problem is pre-existing;
+the new lock does not cover this alias either.
+
+FUA2 [P2, must-close]: A boolean/number edit of statusLine is overwritten.
+Nodes:
+  test_boolean_number_statusline_edit_is_not_owned[journal]
+  test_boolean_number_statusline_edit_is_not_owned[receipt]
+  test_boolean_number_statusline_edit_is_not_owned[legacy]
+Failure: test_installer.py:165, assert code == 2; actual 0 for all three.
+After installing with padding: 0, the user saves padding: false before removal
+starts. Removal accepts that changed statusLine and restores the original
+command/padding instead of refusing and keeping the installation evidence.
+Cause: src/g6/cli/setup.py:350-352 and :472-473 use Python dict equality for
+JSON statusLine values. Python treats False == 0 (and True == 1), though JSON
+booleans and numbers are distinct values. Original-value comparison at :359
+has the same type-conflation problem.
+8fbc8bd1: all three nodes FAIL the same exit-code assertion.
+This is an edit already present before removal, unrelated to the F1 timing gap.
+
+FUA3 [P2, must-close]: Another directory's global legacy receipt prevents a no-op.
+Node: test_other_config_removal_ignores_global_legacy_receipt
+Failure: test_installer.py:66, assert code == 0; actual 2, with
+"the receipt does not belong to this settings file".
+A known legacy installation in config A prevents removal in independent config
+B, which contains only a theme and has no observer installed. Claim C requires
+exit 0 and the no-observer message here.
+Cause: src/g6/cli/setup.py:702 calls _statusline_saved after preflight/recovery
+already ignored the foreign legacy receipt. _statusline_saved at :311 selects
+that global receipt when B has no keyed receipt and rejects its different path.
+8fbc8bd1: FAILS at the same assertion, also with exit 2.
+
+FUA4 [P2, must-close]: Doctor reports an unknown live wrapper as healthy.
+Node: test_doctor_warns_about_wrapper_without_any_receipt
+Failure: test_installer.py:82, expected warn; actual Check(status='ok',
+detail='no interrupted status-line transaction remains', fix='').
+The same settings cause removal to refuse with G6_E_STATUSLINE_CHANGED and
+"Edit statusLine in <path> by hand." Doctor omits both code and operator step.
+Fixture: a real preview-generated wrapper whose installation evidence is absent.
+Cause: src/g6/cli/setup.py:580-582 returns True immediately when no receipt,
+journal or legacy file exists, without checking for an unknown installed
+wrapper. src/g6/cli/doctor.py:348-350 turns this into an unconditional ok.
+8fbc8bd1: FAILS at the same assertion; baseline has no status-line doctor check.
+
+3. Requested questions.
+
+(a) The archived repair-1 suite passes all 339 tests, including its 248 primary
+before/after crash/recovery combinations across install, migration, remove and
+rollback, plus already-removed retirement cuts and refusal checks. It exercises
+both setup and doctor, non-owned saves after crashes, statusLine saves, backup,
+prepared/generation/ready/staging/settings/receipt/installed cuts, and retirement.
+The prepared-state correction (no backup yet, no settings mutation) passes.
+No additional crash-only finding established. These checks do not establish
+power-loss durability or exhaust every possible interleaving.
+
+(b) Fresh merges preserve unrelated settings in the repair suite. FUA2 is a
+reproduced ownership violation: removal overwrites a statusLine edit that
+predates removal. The new tests found no additional non-owned-key overwrite
+outside the stated F1 boundary. The prior review-3 rollback final-read test
+still fails at that same final-compare/replace boundary; excluded from findings
+as the stated F1 mechanism, not a new defect.
+
+(c) Ordinary case/trailing/relative/default/short aliases, junctions, hard-link
+refusal, separate config directories, and the repair suite's live-lock/epoch
+controls pass. FUA1 defeats the same-file namespace and process lock using the
+Windows extended-length alias. FUA3 exposes the foreign global-receipt path.
+Directory symlink coverage is privilege-blocked below.
+
+(d) G6_E_STATUSLINE_CHANGED is registered in src/g6/core/refusals.py:747 with
+person/cli ownership and a statusLine operator instruction. The repair suite's
+changed-value, unknown-legacy and digest-only-legacy refusal/parity checks pass.
+FUA2 bypasses refusal because of equality; FUA4 breaks doctor/removal parity
+when all evidence is absent. No new MCP tool name is introduced by this diff.
+
+4. Unreproduced suspicions.
+Directory-entry durability under power loss was not simulated; file fsync and
+process-death cuts alone do not establish it. No finding claimed on that basis.
+Directory symlink behavior remains unestablished here due to the privilege block.
+
+5. Sandbox-stopped tests.
+test_installer.py::test_directory_link_spelling_shares_receipt[symlink]:
+test_installer.py:185, WinError 1314 (required privilege not held). Retained.
+The prior regression test_directory_link_alias_restores_same_original[symlink]
+has the same stop at its line 71. Junction and hard-link controls pass.
+No new test was stopped by WinError 5 or a temp ACL.
+The baseline live-lock skip is feature absence, not a sandbox stop.
+
+Rerun from repository root:
+  python tests/_review_wimpfua1/run_review.py 6aedec9e test_installer.py -rs
+  python tests/_review_wimpfua1/run_review.py 8fbc8bd1 test_installer.py -rs
+Final new-test results:
+  6aedec9e: 7 failed, 4 passed, 1 skipped.
+  8fbc8bd1: 8 failed, 2 passed, 2 skipped.
+The baseline has two extra failures in the original-absence retirement controls;
+those controls pass at the reviewed tip and are not findings.
+Logs: result-6aedec9e-8516039e.txt, result-8fbc8bd1-8516039e.txt.
+
+Repair crash/regression run:
+  python tests/_review_wimpfua1/run_review.py 6aedec9e tests/allowance/test_wire_improve_fu_repair1.py
+  339 passed; log result-6aedec9e-31e20881.txt.
+Focused repair2/repair3 run:
+  python tests/_review_wimpfua1/run_review.py 6aedec9e tests/allowance/test_wire_improve_repair2.py tests/core/test_wire_improve_repair3.py -k "statusline or status_line or transaction or parallel_directories or edit_after_build or failed_arming or failed_rollback or legacy_global" -rs
+  16 passed, 12 deselected; log result-6aedec9e-f69dfb7d.txt.
+Prior-review run with the root-copy convention required by those runners:
+  python tests/_review_wimpfua1/run_review.py 6aedec9e regression__review_wimprover3_test_transactions.py regression__review_wimprover2_test_statusline.py -rs
+  53 passed, 1 failed (F1 rollback boundary), 1 skipped (symlink), 2 xfailed (F1).
+  Log: result-6aedec9e-cee619e8.txt.
+An initial nested prior-review invocation changed fixture assumptions; its
+b6980ca0 log is not finding evidence. Two accidental option-only broad
+invocations were interrupted and are excluded; the runner now supplies the
+new-test filename for option-only arguments.
+
+Runner: git archive REV src tests pyproject.toml to snapshot-<commit>/ beneath
+this review directory, run pytest there with snapshot src/root on PYTHONPATH.
+It copies new tests and prior regressions to snapshot root and asserts g6's
+import path. The fixture plugin uses ordinary worktree temp directories to
+avoid the known Windows basetemp ACL issue, sets all five requested homes,
+disables model calls, supplies missing host paths, and denies network connects.
+git diff --exit-code and git diff --check are clean for tracked repository files.

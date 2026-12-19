@@ -91,6 +91,7 @@ def test_mcp_block_is_readonly():
         ])).value
     assert out["constraint"] == "review"
     assert out["completion_state"] == "qualified-draft"
+    # LEAD NOTE 2026-12-09 (wire-learn, owner direction: self_maintenance.cycle exposed)
     assert SelfMaintenanceBlock().infer(MaintenanceInput(op="ops")).value["ops"] == [
-        "identify_constraint", "plan"
+        "identify_constraint", "plan", "cycle"
     ]

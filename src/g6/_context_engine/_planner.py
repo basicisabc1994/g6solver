@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from g6.core import cloud_consent
 from g6.core.consent_callers import guard
+from g6.core.refusals import watching_consent
 from g6._context_engine import _engine as engine
 from g6._context_engine._envelope import MAX_TOP_K, PassageItem, SearchRequest, SearchResponse
 from g6._context_engine._fuse import tokens_of
@@ -201,10 +202,12 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     started = time.monotonic()
     store = ProjectStore(acc.binding)
     features = _floor_features_of(query)
+    origins: set[str] = set()
     if features.is_relation_question:
-        _graph.ensure(store)   # derived on this machine from the indexed files; what a traversal returns is scoped
+        origins.update(_graph.ensure(store, acc=acc))
     generation = store.published()
     readable = engine.scope_of(store, acc, clock())[0] if generation is not None else []   # scope first
+    origins.update(readable)
     routes = _dispatch.routes_for(store, readable, local=acc.local)   # which routes are ready, inside that scope
     chosen, rule = plan(features, routes)
     reasons = {route.name: why for route, why in routes}
@@ -229,6 +232,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             stop = "budget"
         else:
             found, path_sources = _graph.traverse(acc, _PATH.search(query).group(0), "imports", clock=clock)
+            origins.update(getattr(path_sources, "origins", ()))
             searches += 1
             paths = found.payload["paths"]
             stop = "no_new_passage"
@@ -237,6 +241,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             stop = "budget"
             break
         response, refs = engine.search(acc, SearchRequest(**asked), clock=clock)
+        origins.update(getattr(refs, "origins", ()))
         searches += len(asked["routes"])
         fresh = [i for i in response.payload["items"] if i["passage_id"] not in items]
         for item, ref in zip(response.payload["items"], refs, strict=True):
@@ -256,13 +261,14 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             break
         open_needs = [n.text for n in declared if not _covered(n.text, list(items.values()))]
         scope.calls += 1  # charged before the attempt, including a failed send
+        watch = None
         try:   # the model's question depends on what was retrieved, so it is sent under those sources' consent
-            with cloud_consent.request_sources(tuple(sources.values())):
+            with watching_consent(cloud_consent.REQUIRED) as watch, cloud_consent.request_sources(tuple(sources.values())):
                 reply = guard(reformulate).complete(REFORMULATE, json.dumps({"query": query, "unmet_needs": open_needs}),
                                                     max_tokens=400)
                 scope.sends += 1
         except Exception as exc:  # noqa: BLE001 - the consent refusal is told apart by its code; anything else is raised on
-            if cloud_consent.REQUIRED not in str(exc):
+            if watch is None or not watch.withheld(exc):
                 raise
             stop = "refused"
             break
@@ -273,10 +279,14 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
         asked = {"query": proposal["query"], "top_k": min(proposal.get("top_k", top_k), top_k),
                  "routes": tuple(r for r in proposal.get("routes", passage_routes) if r in passage_routes) or passage_routes}
     # the last check before anything is returned: a revoke or an expiry that arrived during the run is honoured
-    late = store.use(acc, list(items), at=clock(), generation=response.generation)[1] if items else []
+    walked = sorted({e["passage_id"] for p in paths for e in p["edges"]})   # paths found before the search, too
+    late = store.use(acc, [*items, *walked], at=clock(), generation=response.generation)[1] if items or walked else []
     for gone in late:
         items.pop(gone.passage_id, None)
         sources.pop(gone.passage_id, None)
+    gone_ids = {d.passage_id for d in late}
+    paths = [p for p in paths if not any(e["passage_id"] in gone_ids for e in p["edges"])]
+    path_sources = tuple(s for s in path_sources if s.item_id not in gone_ids)
     if late:
         stop = "refused"   # a source was withdrawn during the run: what is left says nothing about the needs it met
     kept: list[dict[str, Any]] = []
@@ -291,10 +301,13 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     shown = {i["passage_id"] for i in kept}
     cautioned = {p for c in response.payload.get("cautions", []) for p in c["passages"]}
     judged = []
+    # a route that did not search its whole scope (failed, partial, unavailable) cannot say a need is missing
+    incomplete = any(b.state not in ("answered", "empty") for b in response.backends)
     for need in declared:
         witnesses = _covered(need.text, kept)
         if not witnesses:
-            state = "unknown" if stop in ("budget", "unavailable", "refused") or response.withheld else "missing"
+            state = "unknown" if stop in ("budget", "unavailable", "refused") or response.withheld or incomplete \
+                else "missing"
         else:
             state = "conflicting" if set(witnesses) & cautioned else "found"
         judged.append(need.model_copy(update={"state": state, "witnesses": witnesses}))
@@ -326,7 +339,8 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
                     "alternatives": list(alternatives), "expected": event.expected, "limits": limits.model_dump(),
                     "actual_rung": event.actual_rung, "contributions": event.contributions, "costs": event.costs,
                     "stop_reason": stop})
-    return response, event, (*(sources[i["passage_id"]] for i in kept), *(path_sources if paths else ()))
+    return response, event, engine._Origins(
+        (*(sources[i["passage_id"]] for i in kept), *(path_sources if paths else ())), origins)
 
 
 __all__ = ["COVERAGE", "EXPECTED", "LOG", "PASSAGE_ROUTES", "DecisionEvent", "Features", "Limits", "Need",

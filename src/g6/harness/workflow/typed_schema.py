@@ -16,6 +16,13 @@ COMMON = MappingProxyType(dict(field.split(":", 1) for field in (
     "w_version:1 session_id:H invocation_id:H? seq:U phase:E[precoding,repair,sentinel,unknown] elapsed_ms:U?"
 ).split()))
 
+# Reply data, not a ledger event: no COMMON envelope and no new event/tool kind.
+MODE_ROUTE = MappingProxyType(dict(field.split(":", 1) for field in (
+    "router:E[trained,cold_rule] mode:E[fast,slow] "
+    "reason:E[measured_cost,off,missing,unreadable,invalid,deadline,not_admitted,stale,novel_cell,"
+    "not_in_policy,no_eligible_variant,not_recorded] policy_sha256:H?"
+).split()))
+
 # Kind | field:type. Optional values are omitted, never null. No other fields are admitted.
 _TABLE = """
 requirement_bound|requirement_sha256:H origin:E[default_preserve,repository,caller,person,investigator] kind:E[preserve,change] check_count:U inventory_event:H? normative:B
@@ -38,6 +45,7 @@ overclaim_observed|claim_sha256:H? current_receipt_events:H[] signal:B input_mis
 control_decision|self_view_event:H? threshold:P confidence_event:H? competence_event:H contradiction_event:H? action:E[proceed,slow,advise,ask,defer,cannot_complete] calibrated:B calibration_sha256:H? needed:E[none,scope,expected_behavior,execution,environment,approval,unknown] extra_continuations:U
 check_observed|hypothesis:H observable:E[accepted_check_at_base_commit,next_run_after_setup_is_changed,next_review_after_answer,next_round_after_intent_stated] result:E[passes,fails,completes,refused_again,ends_otherwise,insufficient_evidence_again,open_test_passes,same_test_rejected_again,another_test_fails,unknown] receipt_event:H?
 question_dispatched|question_sha256:H ordinal:U channel:E[scripted,unavailable] pre_checkpoint_sha256:H candidate_event:H status:E[sent,cap_refused,unavailable]
+question_dispatch_cancelled|dispatch_event:H reason:E[decision_unrecorded,worker_not_started]
 question_received|dispatch_event:H answer_sha256:H? result:E[answered,not_stated,refused,unavailable,error] sentence_count:U body_manifest_sha256:H? span_manifest_sha256:H? seconds:N custody_sha256:H?
 answer_checkpoint|answer_event:H pre_checkpoint_sha256:H post_checkpoint_sha256:H? status:E[changed,no_change,missing]
 failure_captured|source_event:H failure_sha256:H? check_sha256:H? receipt_sha256:H? origin_task_id:H? source_class:E[executed_public,untrusted_report,setup,crash,gap] finding_class:E[symptom,variant,sibling,kept,structural,other] status:E[saved,duplicate,rejected,error] build_sha256:H
@@ -113,11 +121,19 @@ def validate(kind: str, data: Mapping) -> tuple[str, ...]:
     """Return no reasons, or one stable closed reason; never return an input value."""
     if type(kind) is not str or kind not in REGISTRY:
         return ("unknown_kind",)
+    return _validate(REGISTRY[kind], data)
+
+
+def validate_mode_route(data: Mapping) -> tuple[str, ...]:
+    """The closed assessment.mode_route reply shape, independent of ledger envelopes."""
+    return _validate(MODE_ROUTE, data)
+
+
+def _validate(fields: Mapping, data: Mapping) -> tuple[str, ...]:
     if not isinstance(data, Mapping):
         return ("data_type",)
     if len(data) > MAX_ITEMS or any(isinstance(v, (list, tuple)) and len(v) > MAX_ITEMS for v in data.values()):
         return ("item_limit",)
-    fields = REGISTRY[kind]
     if any(type(k) is not str or k not in fields for k in data):
         return ("unknown_key",)
     if any(k not in data for k, spec in fields.items() if not spec.endswith("?")):
@@ -144,4 +160,4 @@ def envelope_missing(kind: str) -> frozenset[str]:
     return frozenset(names)
 
 
-__all__ = ["COMMON", "REGISTRY", "REASONS", "validate", "missing_fields"]
+__all__ = ["COMMON", "REGISTRY", "REASONS", "MODE_ROUTE", "validate", "validate_mode_route", "missing_fields"]

@@ -1,0 +1,192 @@
+Adversarial follow-up review 2, installer lane, 2026-12-09
+Range: 8fbc8bd11971139c56e786c74535c0861377db95..d55a92738647ef1ea78f85f39e736305ab4cf7b9
+
+1. VERDICT: REQUEST CHANGES. Five must-close findings below, grounded in
+reviewer-written failing tests on the named tip snapshot. No production edits,
+commits, network, model calls, or Claude/Codex program execution. All configuration,
+snapshots, archives, logs and scratch state are inside tests/_review_wimpfua2/.
+F1 and the other-lane failures are excluded from findings.
+
+2. FINDINGS
+
+FUA2-1 (must-close, A/C/P1): Missing Claude directory blocks ordinary setup.
+Primary node:
+  test_installer.py::test_absent_claude_directory_is_not_identity_failure[setup]
+Failure: test_installer.py:55, assert code == 0; actual 2, G6_E_STATUSLINE_IDENTITY.
+An empty, never-configured CLAUDE_CONFIG_DIR causes setup.main to stop before its
+ordinary steps, even without --statusline. The remove variant fails at :51 with
+exit 2 instead of the required no-op; doctor variant at :58 emits a warning that
+an observer may still be installed though no Claude directory has ever existed.
+Cause: src/g6/cli/setup.py:704 asks _statusline_files for an identity before deciding
+there is no installation evidence; src/g6/cli/_statusline_lock.py:67 opens the
+nonexistent directory and :72 maps that to an identity refusal. main at setup.py:127
+turns the unnecessary recovery refusal into a setup-wide exit 2. Removal at :820
+uses the same ordering.
+8fbc8bd1: [setup] and [doctor] PASS; [remove] FAILS (base returned 2 for no receipt).
+The setup-wide obstruction is a regression; the no-op requirement still fails.
+
+FUA2-2 (must-close, C/P1): Unrelated stale/racing evidence poisons other configs.
+Primary node:
+  test_installer.py::test_retired_other_config_does_not_poison_current_directory[setup]
+Failure: test_installer.py:80, expected 'now wraps'; actual identity refusal.
+Install in A, rename its directory without deleting any bytes, then install in
+independent B: B refuses because A's recorded pathname no longer opens. [remove]
+and [doctor] fail at :76 and :83 as well. Both directories are on the same volume.
+Additional controlled interleaving:
+  test_recovery.py::test_other_directory_spelling_migration_racing_scan_is_harmless
+Failure: test_recovery.py:174, expected 'now wraps'; actual identity refusal.
+After B enumerates A's old spelling receipt, A completes its migration and removes
+the receipt before B opens it. B treats the expected FileNotFoundError as a reason
+to refuse B's install. A's actual migration succeeds in the test.
+Cause: src/g6/cli/setup.py:365 scans every directory's receipt/journal; :371 opens
+each; :374 resolves its saved path; :378-379 converts any failure, including an
+unrelated missing directory or a concurrently retired receipt, to B's refusal.
+8fbc8bd1: stale [setup] and [doctor] PASS; [remove] FAILS because base's no-receipt
+return was 2. Concurrent migration node SKIPS (base predates identity migration).
+This is separate from a legitimately ambiguous receipt for B itself.
+
+FUA2-3 (must-close, P1/B): Identity-keyed evidence still follows the old pathname.
+Primary node:
+  test_installer.py::test_replaced_directory_is_not_treated_as_legacy_spelling[True]
+Failure: test_installer.py:150, expected refusal 2; actual removal succeeds (0).
+Using the supported receipt-only evidence state, retain the installed old directory,
+replace its pathname with a new directory identity, and copy settings into it. The
+new directory consumes the old identity's receipt as if it were an old spelling
+receipt and restores the old original statusLine. Its own identity had no receipt.
+The [False] variant, where the replacement has no wrapper, fails at :154: removal
+refuses rather than performing the required no-op.
+Related unchanged-identity control:
+  test_installer.py::test_renamed_directory_can_remove_using_unchanged_identity
+Failure: test_installer.py:99, expected 0; actual G6_E_STATUSLINE_IDENTITY (2).
+The receipt key remains identical after renaming its actual directory, but the
+saved old path prevents using that receipt.
+Cause: src/g6/cli/setup.py:335 compares identities obtained by reopening the saved
+pathname NOW, instead of binding evidence to its recorded identity. :366 accepts
+all 64-hex evidence names as possible spelling keys, including another identity's
+receipt, and :374/385-401 migrate it according to the pathname's new referent.
+8fbc8bd1: all three nodes FAIL; base was pathname-keyed. The new identity key does
+not close the identity ownership gap.
+
+FUA2-4 (must-close, A/P1): Replacing the directory escapes the held lock and epoch.
+Node:
+  test_recovery.py::test_directory_replacement_under_lock_cannot_corrupt_new_install
+Failure: test_recovery.py:234, assert code == 0; actual 2, G6_E_STATUSLINE_CHANGED.
+After the initial lock and generation check, replace the containing directory
+while retaining the settings file. The first installer begins its journal in the
+new identity namespace while holding the old identity's lock. A real second Python
+process recovers that prepared transaction, saves a newer original command, and
+successfully installs under the new identity's lock. The first installer then
+overwrites that newer journal and its rollback intent, leaving the successful
+newer install unremovable through normal setup. The settings final compare does
+refuse its stale settings write; the damage is to the newer installation evidence.
+Cause: src/g6/cli/_statusline_lock.py:79 fixes only a lock key, retaining no directory
+handle/binding; setup.py:247 and :273 repeatedly recompute the namespace by pathname.
+The single generation check at :771 precedes the directory change; subsequent
+journal writes at :782/:788/:799 do not reject the changed identity/newer epoch.
+8fbc8bd1: FAILS too, at the same final removal assertion, with a mismatched
+backup/journal. The base fallback injects at its first durable transaction write
+(backup), because base has neither _statusline_begin nor an installer lock.
+No injection occurs between the final settings compare and os.replace: this is
+not the known F1 user-save gap.
+
+FUA2-5 (must-close, B/P2a): Float parsing loses JSON values before canonical compare.
+Nodes:
+  test_installer.py::test_valid_large_json_numbers_do_not_disappear[9007199254740992.1-statusLine]
+  test_installer.py::test_valid_large_json_numbers_do_not_disappear[9007199254740992.1-unowned]
+  test_installer.py::test_valid_large_json_numbers_do_not_disappear[1e400-statusLine]
+  test_installer.py::test_valid_large_json_numbers_do_not_disappear[1e400-unowned]
+Failures: test_installer.py:123 accepts an edited statusLine (0 instead of 2);
+:129 observes Decimal('9007199254740992.0') instead of the saved ...992.1;
+:128 reports 'non-JSON number emitted: Infinity' for the valid JSON number 1e400.
+Initial and user-saved inputs are standard JSON. Decimal is used only in the
+reviewer's assertion, to observe the actual saved mathematical value.
+Cause: src/g6/cli/setup.py:432 and :846 use default json.loads, rounding finite
+decimals and converting large exponents to float infinity before :232-238's
+canonical-byte comparison. :228 serializes these lossy values back into settings.
+Thus a statusLine edit that predates removal can compare equal, and an unowned
+key can lose precision or become invalid JSON during a normal removal.
+8fbc8bd1: all four nodes FAIL too. These are residual B/P2a claim gaps, outside F1.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Identity/aliases: repair 2's alias controls (extended, case, slash, available
+8.3 spelling), unreadable identity refusal, old spelling migration, old journal
+refusal, strict comparison matrix, foreign global receipt and unmanaged wrapper
+tests pass. New two-live-directories-on-one-volume and junction controls pass.
+The first 40 identity-query fault positions of install and remove recover without
+corrupting settings (80 cases). FUA2-1 through FUA2-4 identify absent-directory,
+foreign-evidence, replaced/renamed-directory and lock-identity failures. Same-
+directory migration excludes competing install AND remove in real child processes.
+Unrelated migration can still poison another install (FUA2-2). Symlink blocked below.
+Network/subst drives were not exercised: no network or outside-worktree mappings.
+
+(b) Canonical JSON: nested reordered objects, escaped/literal unicode and 100-/200-
+digit integers round-trip. The full repair-2 boolean/integer/float permutation
+matrix passes. Changing padding from 0 to NaN, Infinity or -Infinity refuses.
+Duplicate padding keys whose effective last value is false refuse against the
+installed 0. FUA2-5 remains for rounded decimals and overflowing finite exponents.
+These controls are bounded observations, not an exhaustive canonicalization proof.
+
+(c) Crash/recovery: the archived repair-1 suite passes (339 tests), covering install,
+legacy migration, remove, rollback, settings staging, receipt, epoch, allowances
+and retirement before/after process-death cuts through setup and doctor, with user
+saves. The new suite adds 96 real os._exit migration cuts: 8 boundaries x before/
+after x no edit/unowned edit/statusLine edit x setup/doctor recovery. All 96 pass.
+Unowned user edits survive; owned-value edits refuse with the manual step and
+retain evidence. No additional crash-only finding. FUA2-4 requires a changed
+directory identity and a competing successful installation, not merely a crash.
+
+(d) Settings writes: ordinary preservation, rollback, absent-key restoration and
+already-removed no-write retirement pass the repair suites. FUA2-3 transfers old
+ownership to a replacement directory; FUA2-5 changes actual pre-existing JSON
+values with no concurrent save. FUA2-4 corrupts newer journal evidence even though
+the final settings comparison catches the stale file. F1 is not re-reported.
+
+(e) Refusals: all three added codes (CHANGED, IDENTITY, UNMANAGED) resolve to
+declared person/cli entries with operator text. Existing setup/doctor parity and
+unmanaged-wrapper controls pass. No new MCP tool name is introduced. Refusal
+inventory alone does not prevent FUA2-1/2's spurious identity refusals or FUA2-3/5's
+incorrect success/ownership acceptance.
+
+4. UNREPRODUCED SUSPICIONS / LIMITS
+Power-loss durability and directory-entry flush ordering were not simulated by
+process death. Remote-volume file-index behavior and subst drive mappings were
+not established here. Directory symlink behavior is privilege-blocked. No finding
+is based on these suspicions. No assertion of exhaustive interleaving coverage.
+
+5. SANDBOX-STOPPED TESTS
+New node test_recovery.py::test_directory_link_control[symlink], line 122:
+WinError 1314, required privilege not held. Test retained; junction variant passes.
+Prior-review regression__review_wimpfua1_test_installer.py::
+test_directory_link_spelling_shares_receipt[symlink] has the same stop at line 185.
+No new test was stopped by WinError 5, temp ACLs, or its hard timeout.
+The baseline migration-race skip is feature absence, not a sandbox stop.
+
+RERUN / RESULTS
+Each node has a 45-second watchdog that terminates pytest on expiry; child process
+calls have additional 10/15/40-second bounds. No installed g6 is imported: the
+runner archives REV src tests pyproject.toml into this folder and sets PYTHONPATH
+to snapshot src and root. A fixture verifies g6.__file__ is in the named snapshot.
+All five requested homes point inside scratch; host paths are missing; network
+connects are denied and G6_DISABLE_LLM is set. Archived conftest.py was read and
+its temporary directory use is also redirected inside scratch.
+
+  python tests/_review_wimpfua2/run_review.py d55a9273 test_installer.py test_recovery.py -rs
+  15 failed, 190 passed, 1 skipped (68.49s).
+  Log: result-d55a9273-a9609095.txt.
+  The baseline-only fallback was added afterward to the lock-identity node; its
+  tip branch was rerun unchanged and failed again at current line 234.
+  Logs: result-d55a9273-f41db578.txt, result-8fbc8bd1-f41db578.txt.
+
+  python tests/_review_wimpfua2/run_review.py 8fbc8bd1 test_installer.py test_recovery.py::test_other_directory_spelling_migration_racing_scan_is_harmless test_recovery.py::test_directory_replacement_under_lock_cannot_corrupt_new_install -rs
+  10 failed, 7 passed, 1 skipped (4.16s).
+  Log: result-8fbc8bd1-988f5bc9.txt.
+
+  python tests/_review_wimpfua2/run_review.py d55a9273 tests/allowance/test_wire_improve_fu_repair1.py tests/core/test_wire_improve_fu_repair2.py regression__review_wimpfua1_test_installer.py -rs
+  483 passed, 1 skipped (180.70s).
+  Log: result-d55a9273-4c2cf2d8.txt.
+
+Tracked production/prior-review files are unchanged (git diff --exit-code and
+git diff --check pass). The repository's pre-existing .git/info/exclude ignores
+tests/_review_*/; the new tests and evidence exist on disk despite git status
+being empty. No ignore rules were changed and nothing was staged or committed.

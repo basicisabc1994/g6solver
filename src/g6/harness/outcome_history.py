@@ -211,6 +211,36 @@ def _status(body: dict, node: str) -> tuple[bool, bool]:
     return decided == PASS, decided == DEFECT
 
 
+def _read_custody(row: dict) -> dict:
+    """Object custody, or no custody; receipt admission does not validate additive provenance."""
+    custody = row.get('custody')
+    return custody if isinstance(custody, dict) else {}
+
+
+def _lineage(row: dict, by_digest: dict):
+    """A replay and its available authenticated parents, newest first; missing parents and cycles stop the walk."""
+    def key(one):
+        return (one.get('repository_id'), one['check']['sha256'], one['check']['file'], _selector(one))
+
+    identity = key(row)
+    seen = set()
+    while row is not None:
+        yield row
+        parent = _read_custody(row).get('parent_row')
+        if type(parent) is not str or not parent or parent in seen:
+            break
+        seen.add(parent)
+        row = by_digest.get(parent)
+        if row is not None and key(row) != identity:
+            break
+
+
+def _repository_test(row: dict, by_digest: dict) -> str:
+    """The original repository test's path, including after replay; proposals have no live original to lose."""
+    return next((one['check']['file'] for one in _lineage(row, by_digest)
+                 if one.get('origin') in ('stated', 'derived')), '')
+
+
 @dataclass(frozen=True)
 class History:
     repository: str = ''
@@ -237,7 +267,8 @@ class History:
 
     def learned(self, activities=(), *, cut: int = 0) -> dict:
         retained = [a for a in activities if a.get('origin') == 'retained']
-        missing = sum(any(not (self.root / rel).is_file() for rel in row.get('modules', []))
+        by_digest = {digest(row): row for row in self.rows}
+        missing = sum(bool(file := _repository_test(row, by_digest)) and not (self.root / file).is_file()
                       for row in self.retained) if self.root is not None else 0
         return {'retained_checks': len(self.retained),
                 'stale_checks': max(missing, sum(a.get('result') == 'stale' for a in retained)),
@@ -293,7 +324,67 @@ class History:
                 len(self.rows) - len(self.ranked(variants)))
 
 
-def read(root: Path) -> History:
+@dataclass(frozen=True)
+class ScopeManifest:
+    """A trusted portable-home manifest: the earlier source repositories of one learning scope, each with the head of
+    its outcome chain as the custodian recorded it. Python only: the trusted bootstrap builds it, and no tool, hook
+    or model field reaches ``read``'s or ``retained_checks``'s ``scope_manifest`` argument."""
+    scope_id: str
+    repositories: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self):
+        def hexed(value):
+            return type(value) is str and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
+
+        if not hexed(self.scope_id) or type(self.repositories) is not tuple or len(self.repositories) > 50 or any(
+                type(one) is not tuple or len(one) != 2 or not all(hexed(v) for v in one) for one in self.repositories):
+            raise ValueError('a scope manifest is a scope digest and at most 50 (repository, chain head) digests')
+
+
+def _rows(entries, repository: str, *, scope: str = '') -> tuple[list[dict], int]:
+    rows, rejected = [], 0
+    for entry in entries:
+        row = entry['body']
+        try:
+            valid = (entry['kind'] == KIND and entry['id'] == digest(row) and _admitted(row, repository)
+                     and (not scope or _read_custody(row).get('scope_id') == scope))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            valid = False
+        if valid:
+            rows.append(row)
+        else:
+            rejected += 1
+    return rows, rejected
+
+
+def _carried(scope_manifest, repository: str) -> tuple[list[dict], int]:
+    """Rows of the earlier repositories a ``ScopeManifest`` names. Each is admitted against ITS OWN repository
+    identity and receipts (the current repository id is never substituted), inside the manifest's scope, and only
+    while its chain still ends at the head the custodian recorded. A row without scope custody is not carried."""
+    if scope_manifest is None:
+        return [], 0
+    if type(scope_manifest) is not ScopeManifest:
+        return [], 1
+    rows, rejected = [], 0
+    for source, head in scope_manifest.repositories:
+        if source == repository:
+            continue
+        try:
+            entries = ChainLedger(store_path(source), expect_head=head).entries()
+        except LETS_THROUGH:
+            raise
+        except (OSError, ValueError, RecursionError, MemoryError):
+            rejected += 1
+            continue
+        found, refused = _rows(entries, source, scope=scope_manifest.scope_id)
+        rows += found
+        rejected += refused
+    return rows, rejected
+
+
+def read(root: Path, *, scope_manifest: ScopeManifest | None = None) -> History:
+    """This repository's admitted rows. ``scope_manifest`` (Python only, from the trusted bootstrap) adds the rows of
+    the earlier repositories it names, oldest first, before this repository's own; omitted, nothing else is read."""
     repository = repository_id(root)
     if not repository:
         return History()
@@ -303,18 +394,9 @@ def read(root: Path) -> History:
         raise
     except (OSError, ValueError, RecursionError, MemoryError):
         return History(repository, rejected=1, unavailable='outcome chain unreadable; no history admitted', root=root)
-    rows, rejected = [], 0
-    for entry in entries:
-        row = entry['body']
-        try:
-            valid = entry['kind'] == KIND and entry['id'] == digest(row) and _admitted(row, repository)
-        except (ValueError, TypeError, KeyError, AttributeError):
-            valid = False
-        if valid:
-            rows.append(row)
-        else:
-            rejected += 1
-    return History(repository, tuple(rows), rejected, root=root)
+    rows, rejected = _rows(entries, repository)
+    carried, refused = _carried(scope_manifest, repository)
+    return History(repository, tuple([*carried, *rows]), rejected + refused, root=root)
 
 
 def _record(root: Path, row: dict) -> None:
@@ -330,8 +412,24 @@ def _record(root: Path, row: dict) -> None:
             return
         try:
             ledger = ChainLedger(path)
+            entries = ledger.entries()
+            custody = row.get('custody')
+            if isinstance(custody, dict):
+                # One row per execution; the newest earlier row of this same check is recorded as its parent. A
+                # replay adds a version: no old row is rewritten, and none is given provenance it did not have.
+                def key(body):
+                    return (body['check'].get('sha256'), body['check'].get('file'), _selector(body))
+
+                same = [e for e in entries if e['kind'] == KIND and isinstance(e['body'], dict)
+                        and isinstance(e['body'].get('check'), dict) and isinstance(e['body'].get('node', ''), str)
+                        and key(e['body']) == key(row)]
+                if any(e['body'].get('receipt') == row['receipt'] and e['body'].get('node') == row['node']
+                       for e in same):
+                    return
+                if same:
+                    row = {**row, 'custody': {**custody, 'parent_row': same[-1]['id'], 'supersession': 'replay'}}
             ident = digest(row)
-            if not any(e['id'] == ident for e in ledger.entries()):
+            if not any(e['id'] == ident for e in entries):
                 ledger.append(KIND, ident, row)
                 recorded_root, count = _RECORDED.get()
                 _RECORDED.set((root, (count if recorded_root == root else 0) + 1))
@@ -388,6 +486,8 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
             removed_chain = True
         try:
             path.with_suffix('.notice').unlink(missing_ok=True)
+        except LETS_THROUGH:
+            raise
         except OSError as exc:
             if removed_chain:
                 raise ForgetIncomplete('history erased; disclosure marker remains') from exc
@@ -477,7 +577,31 @@ def record_check(change, check, placed: str, patch: dict, base: dict | None, cla
         if other is not None:
             row.update(base_receipt=base['receipt'], base_artifact_digest=other['source_before'],
                        base_source_after=other['source_after'])
+    row.update(_custody(change, check, row))
     _record(change.repo, row)
+
+
+def _custody(change, check, row: dict) -> dict:
+    """The additive, versioned provenance of a new row (``review_memory.row_custody``): scope, original task,
+    writer build, source class and symbol keys. Nothing here decides admission, which the receipts still do on
+    every read; a row written without a checked session frame gets none and stays local; and failing to compute
+    it never stops the recording."""
+    try:
+        from g6.harness import review_memory
+
+        return review_memory.row_custody(change, check, row)
+    except LETS_THROUGH:
+        raise
+    except Exception:  # noqa: BLE001 - provenance is optional; the receipt-backed row is still recorded
+        return {}
+
+
+def module_path(root: Path, relative: str) -> Path | None:
+    """A module of the working tree as the system is given it, by the disk rule (``repo_tests._disk``): None where a
+    listed name's bytes would name another file."""
+    from g6.workforce import repo_tests
+
+    return repo_tests._disk(root, relative)
 
 
 def check_sources(root: Path, nodes) -> dict[str, str]:
@@ -528,27 +652,68 @@ def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> No
                          None, classification, origin=run.get('provenance', 'stated'))
 
 
-def retained_checks(change, requirement: str):
-    """Overlap, then recency. No execution at preflight; missing exercised files stay stale."""
+def retained_checks(change, requirement: str, *, scope_manifest: ScopeManifest | None = None):
+    """Exact symbols, then module overlap, then bounded structural overlap, then recency (``review_memory.rank``).
+    No execution at preflight; a missing original repository test file or invalid replay bytes/placement is stale.
+    Missing guarded files or symbols still rerun and are named in the activity. A reproduction with no overlap still
+    runs, last, inside the same limit of five: ranking orders the reruns and never drops a regression check.
+    ``scope_manifest`` (Python only): see ``read``. Being retained gives a check no authority."""
+    return _retrieve(change, requirement, scope_manifest=scope_manifest)[:3]
+
+
+def _ranked(history, change) -> list[dict]:
+    """The retained rows in the order they are tried (``review_memory.rank``). Ranking is optional: when it cannot
+    be computed the order is the plain one, module overlap then recency, and no row is dropped."""
+    try:
+        from g6.harness import review_memory
+
+        return review_memory.rank(history, change)
+    except LETS_THROUGH:
+        raise
+    except Exception:  # noqa: BLE001 - an unreadable symbol or a ranking fault never costs a regression check
+        changed = set(change.files)
+        rows = sorted(enumerate(history.retained),
+                      key=lambda pair: (-len(set(pair[1].get('modules', [])) & changed), -pair[0]))
+        return [{'row': row, 'digest': digest(row), 'score': 0.0,
+                 'match': 'module' if set(row.get('modules', [])) & changed else 'none'} for _, row in rows]
+
+
+def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None = None):
+    """``retained_checks``, and each ranked candidate's retrieval record (digests, rank, match and why)."""
     if learning_reason():
-        return [], {}, []
+        return [], {}, [], []
     from g6.harness import verification_search as vs
     from g6.workforce import repo_tests
 
-    history = read(change.repo)
-    rows = sorted(enumerate(history.retained),
-                  key=lambda pair: (-len(set(pair[1].get('modules', [])) & set(change.files)), -pair[0]))
-    checks, origins, skipped = [], {}, []
-    for _, row in rows:
+    history = read(change.repo, scope_manifest=scope_manifest) if scope_manifest is not None else read(change.repo)
+    by_digest = {digest(row): row for row in history.rows}
+    checks, origins, skipped, candidates = [], {}, [], []
+    for rank, item in enumerate(_ranked(history, change)):
+        row = item['row']
         check = row['check']
         ident = 'retained-' + digest([check['sha256'], check['file'], _selector(row)])[:20]
         activity = {'activity': 'retained check', 'check': ident, 'requirement': requirement,
                     'origin': 'retained', 'intent': 'preserve', 'provenance': 'proposed', 'model_calls': 0,
                     'seconds': 0.0, 'finding': row['finding']}
-        missing = [rel for rel in row.get('modules', []) if not (change.repo / rel).is_file()]
-        if missing:
-            skipped.append({**activity, 'result': 'stale', 'reason': 'exercised file gone: ' +
-                            ', '.join(repo_tests.shown_name(rel) for rel in missing)})
+        found = {'entry_sha256': item['digest'], 'check_sha256': check['sha256'], 'rank': rank, 'check': ident,
+                 'match': item['match'], 'score': item['score'], 'admitted': False, 'reason': 'invalid',
+                 'origin_task_id': _read_custody(row).get('origin_task_id', '')}
+        candidates.append(found)
+        missing = {key: item[key] for key in ('missing_symbols', 'missing_modules') if item.get(key)}
+        activity.update(missing)
+        if 'custody' in row and not isinstance(row['custody'], dict):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained row custody is not an object: read as no custody; row skipped'})
+            continue
+        if not isinstance(check.get('source'), str):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained check source is missing or invalid: row not admitted'})
+            continue
+        original = _repository_test(row, by_digest)
+        if original and not (change.repo / original).is_file():
+            found['reason'] = 'stale'
+            skipped.append({**activity, 'result': 'stale', 'reason': 'test file gone: ' +
+                            repo_tests.shown_name(original)})
             continue
         if not check['source']:
             skipped.append({**activity, 'result': 'skipped',
@@ -560,6 +725,7 @@ def retained_checks(change, requirement: str):
             skipped.append({**activity, 'result': 'skipped', 'reason': UNJUDGED})
             continue
         if len(checks) >= CAP:
+            found['reason'] = 'cap'
             skipped.append({**activity, 'result': 'skipped', 'reason': 'retained check limit of 5; overlap then recency'})
             continue
         # A check its origin judged its own way keeps the intent that judge read; any other runs as preserve.
@@ -571,9 +737,11 @@ def retained_checks(change, requirement: str):
                                      {requirement})[0]
             vs.placements(change.repo, [one])
         except ValueError:
+            found['reason'] = 'stale'
             skipped.append({**activity, 'result': 'stale', 'reason': 'retained bytes or placement no longer apply'})
             continue
         checks.append(one)
+        found.update(admitted=True, reason='matched')
         observed = check.get('observation')
         if observed is not None:
             from g6.harness.behaviour_runner import ExecutableSource
@@ -583,7 +751,8 @@ def retained_checks(change, requirement: str):
         instance = instance if isinstance(instance, dict) else None
         checks[-1]._instance = instance   # its own re-run's record keeps it too
         checks[-1]._judging = check.get('judging') if judged else None
-        origins[ident] = vs.Origin(activity='retained check', label='retained', about={'origin': 'retained'},
+        origins[ident] = vs.Origin(activity='retained check', label='retained',
+                                  about={'origin': 'retained', **missing},
                                   proposed_by='G6 retained a previously reproduced check',
                                   unconfirmed='a retained proposed check decides no requirement',
                                   template='differential.v1' if check.get('refuted_by_difference') else '',
@@ -596,8 +765,8 @@ def retained_checks(change, requirement: str):
     repository = getattr(history, 'repository', '')
     with receipt_store._locked(store_path(repository)) if repository else nullcontext():
         if learning_reason():
-            return [], {}, []
-        return checks, origins, skipped
+            return [], {}, [], []
+        return checks, origins, skipped, candidates
 
 
 #: The judges a retained check's origin may name and have restored (``verification_templates.compiled_check``).

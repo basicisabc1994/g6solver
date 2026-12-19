@@ -471,16 +471,21 @@ class Runtime:
         return self._written(mission_id, unit_key, content, written=written, actor=HUMAN, model_calls=0, costs=(),
                              what="This correction cannot be recorded", within=recorded)
 
-    def _written(self, mission_id: str, unit_key: str, content: dict, *, written: Outcome, actor: str,
-                 model_calls: int, costs: tuple, what: str, within: Callable[[str], None] | None = None) -> dict:
-        """One attempt at a pull unit G6 is waiting for, written by ``actor`` (the chat, or a person), closed with
-        ``content`` as its artifact; ``within(run_id)`` writes inside the close. Anything G6 is not waiting for is
-        refused and changes nothing."""
+    @staticmethod
+    def check_submission_size(content: dict) -> None:
+        """Check the stored artifact's size before a grant or an attempt, without changing mission admission."""
         if not isinstance(content, dict):
             raise ValueError("a submission is a JSON object (the unit's output)")  # noqa: TRY004 - one refusal type
         size = len(json.dumps(content, sort_keys=True, default=str).encode("utf-8"))
         if size > MAX_ARTIFACT_BYTES:  # refused before any attempt opens: a refusal spends nothing
             raise ValueError(f"the submission is too large to store ({size} bytes; at most {MAX_ARTIFACT_BYTES})")
+
+    def _written(self, mission_id: str, unit_key: str, content: dict, *, written: Outcome, actor: str,
+                 model_calls: int, costs: tuple, what: str, within: Callable[[str], None] | None = None) -> dict:
+        """One attempt at a pull unit G6 is waiting for, written by ``actor`` (the chat, or a person), closed with
+        ``content`` as its artifact; ``within(run_id)`` writes inside the close. Anything G6 is not waiting for is
+        refused and changes nothing."""
+        self.check_submission_size(content)
         mission = self._missions.get(mission_id)
         if mission["status"] not in ("active", "waiting"):
             raise ValueError(f"mission {mission_id} is {mission['status']}, not active: nothing is waiting")

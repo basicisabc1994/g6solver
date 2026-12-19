@@ -131,12 +131,15 @@ def test_a_huge_review_still_fits_and_keeps_its_report_whole(tmp_path, monkeypat
     huge = copy.deepcopy(real)
     assessment = huge["assessment"]
     # evidence-stage reasons: an integrity reason is never cut (F6, tests/core/test_mcp_review_reply_integrity.py)
-    assessment["reasons"] = [{"stage": "evidence", "code": f"code_{i}", "detail": "x" * 5_000} for i in range(100)]
-    assessment["next_actions"] = [f"action {i}: " + "y" * 5_000 for i in range(100)]
-    assessment["unknowns"] = [f"unknown {i}: " + "z" * 5_000 for i in range(100)]
-    huge["evidence"] = huge["evidence"] * 100
-    huge["warning_card"] = {**huge["warning_card"], "message": "m" * 20_000, "why": "w" * 20_000,
-                            "risks": ["r" * 20_000] * 10}
+    # Round-7 A2: exercise compaction below the unchanged 1 MiB wire cap.
+    assessment["reasons"] = [{"stage": "evidence", "code": f"code_{i}", "detail": "x" * 1_000} for i in range(100)]
+    assessment["next_actions"] = [f"action {i}: " + "y" * 1_000 for i in range(100)]
+    assessment["unknowns"] = [f"unknown {i}: " + "z" * 1_000 for i in range(100)]
+    huge["evidence"] = huge["evidence"] * 10
+    huge["warning_card"] = {**huge["warning_card"], "message": "m" * 2_000, "why": "w" * 2_000,
+                            "risks": ["r" * 2_000] * 10}
+    from g6.metaharness.schema import DATA_CAP_BYTES, canonical_bytes_size
+    assert 300_000 < canonical_bytes_size(huge) < DATA_CAP_BYTES - 100_000
     got, text, full = _review_over_mcp(monkeypatch, tmp_path, huge, accepted_cloud_dialog)
     result = got["result"]
     assert len(text) < 25_000, len(text)
@@ -146,12 +149,31 @@ def test_a_huge_review_still_fits_and_keeps_its_report_whole(tmp_path, monkeypat
     assert full["result"] == huge
 
 
+def test_an_assessment_above_the_wire_cap_is_refused_but_kept_locally(tmp_path, monkeypatch, accepted_cloud_dialog):
+    from g6.metaharness.schema import DATA_CAP_BYTES, WORKFLOW_INVALID, canonical_bytes_size
+
+    huge = _real()
+    huge["assessment"]["unknowns"] = ["x" * DATA_CAP_BYTES + "WIRE_CAP_LOCAL_ONLY_"]
+    assert canonical_bytes_size(huge) > DATA_CAP_BYTES
+    got, text, full = _review_over_mcp(monkeypatch, tmp_path, huge, accepted_cloud_dialog)
+    assert got["status"] == "completed"
+    assert got["result"]["assessment"]["report"] == huge["assessment"]["report"]
+    assert len(text) < COMPACT_CHARS and "WIRE_CAP_LOCAL_ONLY_" not in text
+    assert full["completion_state"] == "blocked-escalated" and full["code"] == WORKFLOW_INVALID
+    assert full["measured_bytes"] > full["cap_bytes"] == DATA_CAP_BYTES
+    assert "WIRE_CAP_LOCAL_ONLY_" not in json.dumps(full)
+    saved = Path(got["result"]["full_assessment"]["file"])
+    assert json.loads(saved.read_text(encoding="utf-8")) == huge
+
+
 def test_a_refusal_is_returned_as_it_is(tmp_path, monkeypatch, accepted_cloud_dialog):
     from g6.core.door import blocked_reply
 
     refused = blocked_reply("[G6_E_INPUT_VALIDATION] template instance ex lacks bindings.relation")
     got, _, full = _review_over_mcp(monkeypatch, tmp_path, refused, accepted_cloud_dialog)
-    assert got["result"] == refused == full["result"]
+    # The wire's refusal contract now repeats the declared card code as a structured field.
+    expected = {**refused, "code": "G6_E_INPUT_VALIDATION"}
+    assert got["result"] == expected == full["result"]
     assert not (tmp_path / "state" / "reviews").exists()
 
 

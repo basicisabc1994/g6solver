@@ -5,6 +5,8 @@ line records none of them and says where they are done. The stop needs no dialog
 process except in the last test, which starts the real one."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import asyncio
 import importlib.util
 import json
@@ -389,6 +391,7 @@ def test_a_tick_refused_for_no_enrolment_or_a_pause_names_the_tools(rig):
 def test_a_real_act_runs_on_the_runners_python_and_enrols(rig, monkeypatch):
     """The whole path of ``_run_act``: the interpreter the runner would use, its request on stdin, its reply on stdout."""
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setenv("G6_HOME", str(rig.tmp / "home"))
     monkeypatch.setenv("PYTHONPATH", str(Path(improve.__file__).resolve().parents[2]))
     found = improve.asked_act("enrol", str(rig.root))
@@ -397,3 +400,5 @@ def test_a_real_act_runs_on_the_runners_python_and_enrols(rig, monkeypatch):
     assert _code(got) == "G6_E_LOOP_ENROLLED", got
     assert CycleLog(rig.root / CYCLE_LOG).enrolled()["by"] == "Ada"
     assert importlib.util.find_spec("g6") is not None
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

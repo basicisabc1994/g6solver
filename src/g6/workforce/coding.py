@@ -12,12 +12,14 @@ import difflib
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
 import time
 import uuid
 from dataclasses import asdict, replace
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,17 +243,38 @@ def retry_stop(*, attempts: int, limit: int, score: float, failure: bool,
     return ""
 
 
+_SCOPE_SOURCE: ContextVar[tuple | None] = ContextVar("workforce_scope_source", default=None)
+
+
+def _scope_key(standard: dict) -> tuple:
+    return (standard.get("snapshot"), standard.get("baseline_revision"), standard.get("baseline_digest"),
+            tuple(standard.get("permissions", {}).get("files", ())))
+
+
 def frozen(wf, mission_id: str) -> dict:
-    return wf.missions.acceptance(mission_id).metadata.get("coding") or {}
+    standard = wf.missions.acceptance(mission_id).metadata.get("coding") or {}
+    _SCOPE_SOURCE.set(None)
+    if standard.get("snapshot"):
+        try:
+            source = bench._repo(standard["snapshot"], wf.venture_id)
+        except (OSError, ValueError):
+            source = None  # Reading the frozen contract itself does not require a live snapshot.
+        if source is not None:
+            _SCOPE_SOURCE.set((_scope_key(standard), source))
+    return standard
 
 
 def snapshot_problem(standard: dict, venture: str) -> str:
     """Current snapshot bytes must still be the accepted bytes at every execution boundary."""
+    _SCOPE_SOURCE.set(None)
     if not standard:
         return ""
     try:
         snapshot = bench._repo(standard.get("snapshot"), venture)
         if snapshot is not None and bench._digest(snapshot) == standard.get("baseline_digest"):
+            # Runtime producers check snapshot integrity immediately before check_submission. Carry
+            # its location in this context, never in the frozen contract or across concurrent requests.
+            _SCOPE_SOURCE.set((_scope_key(standard), snapshot))
             return ""
     except (OSError, ValueError):
         pass
@@ -736,6 +759,7 @@ def _refuse_links(source: Path) -> None:
     found = _link_in(source)
     if found:
         raise ValueError(LINKED_REFUSAL.format(path=found))
+    bench._refuse_committed_caches(source)
 
 
 def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_COPIED,
@@ -744,6 +768,9 @@ def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_CO
     copied when ``source`` holds a link or junction, and one that appears while it copies is left out, never followed
     (``shutil.copytree``'s default would copy in what it points at)."""
     _refuse_links(source)
+    bench._canonical_tree((p.relative_to(source).as_posix(), None) for p in source.rglob("*")
+                          if p.is_file() and not any(fnmatch.fnmatch(part, pattern)
+                              for part in p.relative_to(source).parts for pattern in patterns))
     skip = shutil.ignore_patterns(*patterns)
     shutil.copytree(source, target, dirs_exist_ok=dirs_exist_ok, ignore=lambda folder, names: (
         set(skip(folder, names)) | {name for name in names if bench._linked(Path(folder) / name)}))
@@ -752,27 +779,109 @@ def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_CO
 def content_digest(source: Path) -> str:
     """The digest ``bench._digest`` gives a copy G6 makes of ``source`` to run it (``_NOT_COPIED`` left out), read
     without copying: what a person's permission to run the repository's code is bound to (audit 010 WF-007)."""
-    digest = hashlib.sha256()
-    for path in sorted(source.rglob("*")):
-        relative = path.relative_to(source)
-        if path.is_file() and not any(fnmatch.fnmatch(part, pattern) for part in relative.parts for pattern in _NOT_COPIED):
-            digest.update(relative.as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
-    return digest.hexdigest()
+    source = bench._literal_path(source)
+    return bench._tree_digest((path.relative_to(source).as_posix(), path.read_bytes())
+                              for path in source.rglob("*")
+                              if path.is_file() and not any(fnmatch.fnmatch(part, pattern)
+                                  for part in path.relative_to(source).parts for pattern in _NOT_COPIED))
 
 
-def execution_terms(wf, repo: str) -> dict:
+def _check_frozen_scope(standard: dict, files, message: str, *, source: Path | None = None) -> None:
+    """Require exact scope names; only the filesystem's file identities select the alias refusal."""
+    allowed = set(standard["permissions"]["files"])
+    outside = set(files) - allowed
+    if not outside:
+        return
+    bound = _SCOPE_SOURCE.get()
+    if source is None and standard.get("snapshot") and bound and bound[0] == _scope_key(standard):
+        source = bound[1]
+
+    def aliases(root):
+        identities = set()
+        for name in allowed:
+            bench._inside(name)
+            with open(root / name, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                identities.add((info.st_dev, info.st_ino))
+        for name in outside:
+            bench._inside(name)
+            try:
+                with open(root / name, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+            except OSError:
+                continue
+            if (info.st_dev, info.st_ino) in identities:
+                return True
+        return False
+
+    try:
+        if source is not None:
+            alias = aliases(source)
+        elif standard.get("snapshot"):
+            alias = False  # A frozen contract without its bound source cannot establish an alias.
+        else:
+            # The producer interface carries scope names, not a repository handle. Ask the local
+            # filesystem in an isolated scope-only namespace; never infer aliases by Unicode folding.
+            # No candidate is created here and neither answer can authorize a patch.
+            with tempfile.TemporaryDirectory(prefix="g6_scope_identity_") as directory:
+                root = Path(directory)
+                for name in allowed:
+                    bench._inside(name)
+                bench._materialize(root, ((name, b"") for name in sorted(allowed)))
+                alias = aliases(root)
+    except (OSError, ValueError):
+        alias = False  # An identity that cannot be established never earns the alias code.
+    code = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED" if alias else "G6_E_INPUT_VALIDATION"
+    raise ValueError(f"{code}: {message}")
+
+
+def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict | None = None) -> dict:
     """What a person allows before G6 runs any code of the venture's repository ``repo`` (audit 010 WF-007): its name,
     revision and content digest, as ``start`` checks them, and the ``lines`` the person reads. A repository ``start``
-    would refuse (missing, with a link, uncommitted changes) is refused here too."""
+    would refuse (missing, with a link, uncommitted changes) is refused here too. For an existing mission and explicit
+    patch, bind its base HEAD to the exact frozen snapshot plus patch tree, including constructed checks.
+    The in-memory ``_tree`` is retained for the recorder's probe; it is never persisted in grant evidence."""
+    # A device spelling must never reach even the frozen-snapshot lookup or the probe.
+    checked = bench._files(files) if files is not None else None
+    if mission_id is not None:
+        mission = wf.missions.get(mission_id)
+        standard = frozen(wf, mission_id)
+        if mission["venture_id"] != wf.venture_id or not standard or standard["repository"] != repo or files is None:
+            raise ValueError(REFUSAL)
+        source = bench._repo(standard["snapshot"], wf.venture_id)
+        if source is None:
+            raise ValueError(REFUSAL)
+        _refuse_links(source)
+        checked = bench._files(checked, repo=source)
+        _check_frozen_scope(standard, checked,
+                            "The execution grant patch must stay inside the mission's frozen scope.", source=source)
+        captured = bench._replay_tree(source, {})
+        if bench._tree_digest(captured.items()) != standard["baseline_digest"]:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
+        tree = bench._overlay_tree(captured.items(), ((name, text.encode("utf-8")) for name, text in checked.items()))
+        bench._probe_tree(tree.items())
+        terms = {"repository": repo, "revision": standard["baseline_revision"], "digest": bench._tree_digest(tree.items()),
+                 "mission_id": mission_id}
+        return {**terms, "_tree": tuple(tree.items()), "lines": [*[line.format(**terms) for line in EXECUTION_TERMS],
+                f"Mission: {mission_id}. Base HEAD: {terms['revision']}. Patch-tree digest: {terms['digest']}.",
+                "This grant covers that exact frozen snapshot plus patch for learned probes. A different patch needs "
+                "another grant; it does not confirm the standard or submit the patch."]}
+    if files is not None:
+        raise ValueError("An execution grant for a patch names its existing mission.")
     source = bench._repo(repo, wf.venture_id)
     if source is None:
         raise ValueError(REFUSAL)
     _refuse_links(source)
     if repo_tests._git(source, "status", "--porcelain"):
         raise ValueError(REFUSAL)
+    tree = dict(bench._canonical_tree(
+        (path.relative_to(source).as_posix(), bench._ReplaySource(path).read_bytes()) for path in source.rglob("*")
+        if not bench._literal_path(path).is_dir() and not any(fnmatch.fnmatch(part, pattern)
+            for part in path.relative_to(source).parts for pattern in _NOT_COPIED)))
+    bench._probe_tree(tree.items())
     terms = {"repository": repo, "revision": repo_tests._git(source, "rev-parse", "HEAD").decode().strip(),
-             "digest": content_digest(source)}
-    return {**terms, "lines": [line.format(**terms) for line in EXECUTION_TERMS]}
+             "digest": bench._tree_digest(tree.items())}
+    return {**terms, "_tree": tuple(tree.items()), "lines": [line.format(**terms) for line in EXECUTION_TERMS]}
 
 
 def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal: dict,
@@ -783,18 +892,37 @@ def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal:
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("a permission to run a repository's code gives its reason")
+    # This lower-level recording route must not accept digest-only terms. Recheck the same captured
+    # bytes here as well, so callers cannot bypass the pre-question probe by writing evidence directly.
+    try:
+        tree = bench._canonical_tree(terms.get("_tree", ()))
+        if "_tree" not in terms or bench._tree_digest(tree) != terms["digest"]:
+            raise ValueError("No matching captured tree.")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The grant has no matching captured tree; "
+                         "nothing was granted or run.") from exc
+    bench._probe_tree(tree)
     detail = {key: terms[key] for key in ("repository", "revision", "digest", "lines")}
+    if terms.get("mission_id") is not None:
+        detail["mission_id"] = terms["mission_id"]
     detail.update(reason=reason[:2000], decided_by=decided_by, principal=principal, actor="human")
     if timing is not None:
         detail.update(started_at=timing[0].isoformat(timespec="seconds"), ended_at=timing[1].isoformat(timespec="seconds"))
+    key = f"execution-allowed:{terms['repository']}:{terms['revision']}:{terms['digest']}"
+    if terms.get("mission_id") is not None:
+        key = f"execution-allowed-mission:{terms['mission_id']}:{terms['repository']}:{terms['revision']}:{terms['digest']}"
     return wf.missions.scope.record_evidence(
         wf.venture_id, EXECUTION_ALLOWED, detail=detail,
-        idem_key=f"execution-allowed:{terms['repository']}:{terms['revision']}:{terms['digest']}")
+        idem_key=key)
 
 
-def execution_allowed(wf, repository: str, revision: str, digest: str) -> bool:
-    """Whether a person allowed G6 to run the code of ``repository`` at exactly this revision and content digest."""
-    return any(e["detail"].get("repository") == repository and e["detail"].get("revision") == revision
+def execution_allowed(wf, repository: str, revision: str | None, digest: str, *, mission_id: str | None = None) -> bool:
+    """A grant for this repository's exact content. ``None`` checks captured replay bytes across revisions;
+    creation and clarification still require their exact revision as well. Patch grants
+    require their mission; unscoped baseline grants never substitute for patch consent."""
+    return any(e["detail"].get("repository") == repository
+               and e["detail"].get("mission_id") == mission_id
+               and (revision is None or e["detail"].get("revision") == revision)
                and e["detail"].get("digest") == digest
                for e in wf.missions.scope.evidence(wf.venture_id, kind=EXECUTION_ALLOWED, limit=100_000))
 
@@ -1168,6 +1296,9 @@ def advance(wf, mission_id: str) -> dict:
     wf.missions.record_event(mission_id, "message", actor="code", detail={
         "from": "code", "to": "learning", "text": "", "refs": {"coding_timing": {
             "seconds": time.perf_counter() - advanced_at, "cost": None}}})
+    from g6.workforce import coding_learning  # it imports this module
+
+    coding_learning.at_close(wf, mission_id)  # nothing unless the mission just closed (owner direction 2026-12-09)
     return service.status(wf, mission_id)
 
 
@@ -1200,8 +1331,8 @@ def check_submission(standard: dict, artifact: dict) -> None:
             or not isinstance(artifact["files"], dict) or not artifact["files"]):
         raise ValueError("The patch must contain a nonempty files object under the frozen coding standard.")
     files = bench._files(artifact["files"])
-    if not set(files) <= set(standard["permissions"]["files"]):
-        raise ValueError("The patch must contain only source files in the frozen scope; tests cannot be changed.")
+    _check_frozen_scope(standard, files,
+                        "The patch must contain only source files in the frozen scope; tests cannot be changed.")
 
 
 def repair_turn(missions, ledger, mission_id: str, producer) -> dict:
@@ -1330,7 +1461,7 @@ def record_review(missions, mission_id: str, artifact: dict, review: dict) -> No
 def last_review(missions, ledger, mission_id: str) -> dict:
     """The patch review of the latest proposal, as ``record_review`` kept it; {} when it had none."""
     latest = ledger.last_artifact(mission_id, "patch")
-    if latest is None:
+    if latest is None or not latest.get("sha256"):
         return {}
     return next((m["refs"]["review"] for m in reversed(missions.messages(mission_id))
                  if m["refs"].get("review", {}).get("patch_sha") == latest["sha256"]), {})

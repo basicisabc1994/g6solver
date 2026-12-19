@@ -12,6 +12,8 @@ repeated in a message, a result or an exception.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -27,6 +29,7 @@ from pathlib import Path
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy
+from g6.harness.workflow._session_locks import held
 from g6.harness.workflow._store import Chain, RecordLockFailed, RecordOff, RecordUnreadable, admit, plain, write_whole
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
                                 cleanup_ids, format_time, workflow_source)
@@ -82,24 +85,43 @@ def receipts(project: str) -> tuple[dict, ...]:
     if not all(isinstance(row, dict) and tuple(row) == policy.RECEIPT_FIELDS
                and type(row["removed"]) is int for row in rows):
         raise RecordUnreadable("its receipts hold something that is not a receipt")
-    return tuple(rows)
+    return tuple(row for row in rows if policy.retained(row.get("at"), "receipts"))
 
 
 def _write_receipts(record: ProjectRecord, rows: list[dict]) -> None:
-    write_whole(_receipt_path(record), "".join(json.dumps(row) + "\n" for row in rows))
+    path = _receipt_path(record)
+    try:
+        if _through_link(path, record.root.parent):
+            raise _ReceiptRefused(0)
+        # Observation may read hard links for their ages; it never admits either
+        # the destination or the O_TRUNC temporary name for writing.
+        plain(path)
+        plain(path.with_name(path.name + policy.PART))
+    except (OSError, RecordUnreadable):
+        raise _ReceiptRefused(0) from None
+    write_whole(path, "".join(json.dumps(row) + "\n" for row in rows))
 
 
-def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
-    """Writer-only lenient read. A bad line never destroys another deletion's retry."""
+def _receipt_lines(record: ProjectRecord, *, observe_only: bool = False) -> tuple[list[dict], bool]:
+    """Lenient read; expiry may observe a regular hard-linked file, but never authorise a write to it."""
     try:
         path = _receipt_path(record)
-        if not plain(path):
+        if observe_only:
+            if _through_link(path, record.root.parent):
+                raise _RemovalFailed(0)
+            info = _fs_probe.named(path)
+            if info is None:
+                return [], False
+            if (not stat.S_ISREG(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise _RemovalFailed(0)
+        elif not plain(path):
             return [], False
         lines = path.read_bytes().split(b"\n")
     except OSError:
-        raise _RemovalFailed(0) from None
+        raise _ReceiptRefused(0) from None
     except RecordUnreadable:
-        raise _RemovalFailed(0) from None
+        raise _ReceiptRefused(0) from None
     rows, dropped = [], False
     for line in lines:
         if not line.strip():
@@ -117,14 +139,19 @@ def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
     return rows, dropped
 
 
+def _receipt_id(scope: str, ident: str) -> str:
+    """A scope's receipt identity survives removal of its on-disk name."""
+    return sha256(ident.casefold() if scope in ("run", "task") and ident.isascii() else ident)
+
+
 def _unfinished(record: ProjectRecord, scope: str, ident: str) -> bool:
     return any((row["scope"], row["scope_id_sha256"], row["reason"]) ==
-               (scope, sha256(ident), "deletion_unfinished") for row in _receipt_lines(record)[0])
+               (scope, _receipt_id(scope, ident), "deletion_unfinished") for row in _receipt_lines(record)[0])
 
 
 def _receipt(record: ProjectRecord, scope: str, ident: str, removed: int, now: datetime, reason: str) -> dict:
     """One receipt with the policy's fields and nothing else: the scope's id is kept as a digest only."""
-    row = dict(zip(policy.RECEIPT_FIELDS, (policy.POLICY_VERSION, scope, sha256(ident), removed, _stamp(now), reason),
+    row = dict(zip(policy.RECEIPT_FIELDS, (policy.POLICY_VERSION, scope, _receipt_id(scope, ident), removed, _stamp(now), reason),
                    strict=True))
     kept = _receipt_lines(record)[0]
     if reason in ("deletion_unfinished", "deletion_requested"):
@@ -146,14 +173,29 @@ class _RemovalFailed(OSError):
         super().__init__("removal unfinished")
 
 
+class _ReceiptRefused(_RemovalFailed):
+    """A receipt name or read was refused before its bytes could be changed."""
+
+
+class _SessionInventoryUnreadable(RecordUnreadable):
+    """A failed session listing, distinct from an in-use file."""
+
+
+def _session_on_disk(path: Path) -> Path:
+    try:
+        return _fs_probe.on_disk(path)
+    except OSError:
+        raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
+
+
 def _remove(paths) -> int:
     """Remove files (and folders, whole); the number of record files removed, sidecars not counted."""
     removed = 0
     try:
         for path in paths:
-            if not os.path.lexists(path):
+            if not _fs_probe.exists(path):
                 continue
-            counted = not path.name.endswith(policy.SIDECARS)
+            counted = not os.path.normcase(path.name).endswith(policy.SIDECARS)
             info = path.lstat()
             linked = stat.S_ISLNK(info.st_mode) or bool(
                 getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -223,14 +265,20 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_
     if written_before is not None and not _through_link(path, record.root):
         try:
             body = _decode_json(path.read_text(encoding="utf-8"))
-            unnamed = (scope == "task" and all(task["task"] != ident for task in body["tasks"]) or
-                       scope == "run" and all(run["run"] != ident for task in body["tasks"] for run in task["runs"]))
+            unnamed = (scope == "task" and all(os.path.normcase(task["task"]) != os.path.normcase(ident)
+                                               for task in body["tasks"]) or
+                       scope == "run" and all(os.path.normcase(run["run"]) != os.path.normcase(ident)
+                                              for task in body["tasks"] for run in task["runs"]))
             if unnamed and _age_days(body["written_at"], written_before) < 0:
                 return 0
         except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
             pass
     _remove([p.with_name(p.name + policy.PART) for p in (path, readable)])
-    if not os.path.lexists(path):
+    try:
+        present = _fs_probe.exists(path)
+    except OSError:
+        raise RecordUnreadable("inspection metadata cannot be read") from None
+    if not present:
         return _remove([readable])
     if now is not None and not _through_link(path, record.root):
         try:
@@ -243,7 +291,7 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_
 
 
 def _run_files(record: ProjectRecord, task: str, run: str) -> tuple[Path, ...]:
-    return record.run_chain(task, run).files()
+    return tuple(_fs_probe.on_disk(path) for path in record.run_chain(task, run).files())
 
 
 def _decision_chains(record: ProjectRecord) -> list[Chain]:
@@ -273,7 +321,9 @@ def _unbound(scope: str, ident: str) -> Callable[[list[dict]], list[dict]]:
     """The entries not bound to that run or task: an entry is bound when its body names it, or when it closes an
     entry that is (a feedback invitation's close goes with the invitation)."""
     def kept(entries: list[dict]) -> list[dict]:
-        gone = {e["id"] for e in entries if isinstance(e["body"], dict) and e["body"].get(scope) == ident}
+        gone = {e["id"] for e in entries if isinstance(e["body"], dict)
+                and isinstance(e["body"].get(scope), str)
+                and os.path.normcase(e["body"][scope]) == os.path.normcase(ident)}
         gone |= {e["id"] for e in entries if isinstance(e["body"], dict) and e["body"].get("invitation") in gone}
         return [e for e in entries if e["id"] not in gone]
     return kept
@@ -287,7 +337,7 @@ def _strip(scope: str, ident: str, chains: list[tuple[str, Chain]]) -> tuple[int
     for name, chain in chains:
         try:
             gone = chain.keep(_unbound(scope, ident))
-            if os.path.lexists(chain.path):
+            if _fs_probe.exists(chain.path):
                 entries += gone
             else:
                 files += bool(gone)  # A whole file counts once; only entries removed from a kept file count.
@@ -348,11 +398,13 @@ class _SessionTimes(dict):
     def __init__(self):
         super().__init__()
         self.tasks: dict[str, set[str]] = {}
+        self.complete = True
 
 
-def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
+def _session_times(record: ProjectRecord, *, unreadable_runs: set[str] | None = None) -> dict[str, list[str]]:
     """Only retained record facts bind a session to a task; no artifact is opened."""
     times = _SessionTimes()
+    times.complete = not unreadable_runs
     if hasattr(record, "root"):
         folder = record.root / "tasks"
         if _through_link(folder, record.root):
@@ -360,85 +412,116 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
         for task in record.tasks():
             if _through_link(folder / task / "runs", record.root):
                 raise RecordUnreadable("a linked record folder cannot be scanned")
-    for event in record.events():
+    events = (event for task in record.tasks() if task.casefold() not in unreadable_runs
+              for event in record.events(task=task)) if unreadable_runs else record.events()
+    for event in events:
         session = _typed_session(event)
         if session:
-            times.setdefault(session, []).append(event.at)
-            times.tasks.setdefault(session, set()).add(event.task)
+            times.setdefault(os.path.normcase(session), []).append(event.at)
+            times.tasks.setdefault(os.path.normcase(session), set()).add(event.task)
     return times
 
 
-def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
-    """One representative per session, preferring its index, then accounting, then a stranded part."""
+def _session_inventory(record: ProjectRecord) -> list[tuple[str, Path]]:
+    """List session names without choosing a representative or consuming a cleanup pass."""
     folder = record.root / policy.SESSIONS
-    if _through_link(folder, record.root) or not folder.is_dir():
-        return []
+    # glob suppresses listing failures on Python 3.12. Unknown inventory must reach
+    # deletion's incomplete boundary, and expiry's best-effort warning boundary.
+    try:
+        if _through_link(folder, record.root) or not _fs_probe.is_dir(folder):
+            return []
+        paths = [path for path in folder.iterdir()
+                 if os.path.normcase(path.name).endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
+    except OSError:
+        raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
+    found = []
+    for path in paths:
+        name = path.name[:-len(policy.PART)] if os.path.normcase(path.name).endswith(policy.PART) else path.name
+        suffix = (policy.SESSION_STATE if os.path.normcase(name).endswith(policy.SESSION_STATE) else
+                  policy.SESSION_ACCOUNTING if os.path.normcase(name).endswith(policy.SESSION_ACCOUNTING)
+                  else policy.SESSION_SUFFIX)
+        session = name[:-len(suffix)]
+        if _HEX64.fullmatch(os.path.normcase(session)):
+            found.append((session, path))
+    return found
+
+
+def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
+    """One representative: published state, legacy index, usage, then an unpublished temp."""
+    def rank(item):
+        name = os.path.normcase(item[1].name)
+        return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
+                2 if name.endswith(policy.SESSION_ACCOUNTING) else 1, name)
     found = {}
-    for path in sorted([*folder.glob("*" + policy.SESSION_SUFFIX),
-                        *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART)],
-                       key=lambda p: (p.name.endswith(policy.PART), p.name)):
-        name = path.name.removesuffix(policy.PART)
-        session = name.removesuffix(policy.SESSION_ACCOUNTING if name.endswith(policy.SESSION_ACCOUNTING)
-                                    else policy.SESSION_SUFFIX)
-        if _HEX64.fullmatch(session):
-            found.setdefault(session, path)
-    return sorted(found.items())
+    for session, path in sorted(_session_inventory(record), key=rank):
+        found.setdefault(os.path.normcase(session), (session, path))
+    return sorted(found.values())
+
+
+def _check_session_names(record: ProjectRecord) -> None:
+    """Unknown metadata cannot authorise any removal, including removal of the session's run."""
+    folder = record.root / policy.SESSIONS
+    for _, path in _session_inventory(record):
+        try:
+            if not _fs_probe.exists(folder / path.name):
+                raise RecordUnreadable("a listed session name can no longer be stated")
+        except OSError:
+            raise RecordUnreadable("a session name cannot be stated") from None
+
+
+def _session_files(index: Path, session: str) -> list[Path]:
+    from g6.harness.workflow.session_store import legacy_paths
+
+    # Remove obsolete representations first. If a Windows reader blocks them, keep the authority;
+    # deleting it first could make a leftover legacy pair look like a session from before migration.
+    return [candidate for path in (*legacy_paths(index, session), index)
+            for candidate in (path, _fs_probe.on_disk(path.with_name(path.name + policy.PART)))]
 
 
 def _change_session_files(paths: list[Path], replacements: list[tuple[Path, str]] | None = None,
                           *, preserve_time: bool = True) -> int:
-    """Under gate and index lock: restore bytes if any removal or rewrite fails.
+    """Removal never restores bytes. Each retained session is scrubbed with one atomic publication."""
+    from g6.harness.workflow._store import _replace, _rewrite_mtime
+    from g6.harness.workflow.session_store import _discard_legacy, session_mtime
 
-    Deletion passes only readable files; expiry passes the whole pair without decoding any part.
-    """
-    from g6.harness.workflow._store import _replace, _replace_bytes, _rewrite_mtime
-
-    saved = [(path, path.read_bytes(), path.stat().st_mtime_ns) for path in paths if plain(path)]
-    times = {str(path): mtime for path, _, mtime in saved}
-    def clock(path):
-        if preserve_time and str(path) in times:
-            try:
-                os.utime(path, ns=(times[str(path)], times[str(path)]))
-            except OSError:
-                pass  # The file can last longer if the filesystem cannot restore its time.
+    if replacements is None:
+        return _remove(paths)
+    removed = 0
     try:
-        if replacements is None:
-            return _remove(paths)
         for path, text in replacements:
-            # A pre-existing part outside paths could not be read. Never overwrite it while scrubbing its peer.
-            part = path.with_name(path.name + policy.PART)
-            if os.path.lexists(part) and not any(str(part) == str(p) for p in paths):
-                _replace_bytes(path, text.encode("utf-8"), preserve_part=True,
-                               mtime=times.get(str(path)) if preserve_time else None)
-            else:
-                token = _rewrite_mtime.set(times.get(str(path)) if preserve_time else None)
-                try:
-                    _replace(path, text)
-                finally:
-                    _rewrite_mtime.reset(token)
-            clock(path)
-        return _remove([path for path in paths if path.name.endswith(policy.PART)])
-    except OSError:
-        for path, data, mtime in saved:
-            if not plain(path) or path.read_bytes() != data:
-                _replace_bytes(path, data, preserve_part=True, mtime=mtime if preserve_time else None)
-                clock(path)
-        raise _RemovalFailed(0) from None
+            mtime = session_mtime(path) if preserve_time else None
+            token = _rewrite_mtime.set(mtime)
+            try:
+                _replace(path, text)
+            finally:
+                _rewrite_mtime.reset(token)
+            session = path.name[:-len(policy.SESSION_STATE)]
+            removed += _discard_legacy(path, session, strict=True)
+        return removed + _remove([path for path in paths if os.path.normcase(path.name).endswith(policy.PART)])
+    except OSError as failure:
+        failure.removed = removed + getattr(failure, "removed", 0)
+        raise
 
 
 def _read_session_files(record: ProjectRecord, session: str, index: Path) -> list[tuple[Path, dict]]:
     """Read each committed file and part independently; damage neither binds nor authorises a scrub."""
-    from g6.harness.workflow.session_store import load_accounting, load_session
+    from g6.harness.workflow.session_store import _read_state, _load_accounting, _load_session
 
     readable = []
-    for suffix, loader in ((policy.SESSION_SUFFIX, load_session), (policy.SESSION_ACCOUNTING, load_accounting)):
+    try:
+        if plain(index):
+            readable.append((index, _read_state(index, session)))
+    except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+        return []  # Damage to the authority cannot make obsolete legacy bytes authoritative.
+    for suffix, loader in ((policy.SESSION_SUFFIX, _load_session), (policy.SESSION_ACCOUNTING, _load_accounting)):
         for part in (False, True):
-            path = index.with_name(session + suffix + (policy.PART if part else ""))
+            path = _session_on_disk(index.with_name(session + suffix + (policy.PART if part else "")))
             try:
                 if not plain(path):
                     continue
                 body = (loader(record, session, "0" * 64, part=part) if suffix == policy.SESSION_SUFFIX
                         else loader(record, session, part=part))
+                # Obsolete legacy files authorise cleanup only; never merge them into published state.
                 readable.append((path, body))
             except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
                 continue
@@ -446,16 +529,22 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
 
 
 def _names_scope(body: dict, scope: str, ident: str) -> bool:
-    return (scope == "task" and body.get("current_task") == ident or any(
-        pair[0] == ident if scope == "task" else pair[1] == int(ident, 16) for pair in body.get("runs", [])))
+    if scope == "task" and os.path.normcase(ident) in ("0" * 64, "f" * 64):
+        return False  # Required current-task placeholders never establish a binding.
+    if "index" in body:
+        return _names_scope(body["index"], scope, ident) or _names_scope(body["accounting"], scope, ident)
+    return (scope == "task" and os.path.normcase(body.get("current_task", "")) == os.path.normcase(ident) or any(
+        os.path.normcase(pair[0]) == os.path.normcase(ident) if scope == "task" else pair[1] == int(ident, 16)
+        for pair in body.get("runs", [])))
 
 
 def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     """Only readable session files naming the scope admit a session-only retry."""
     for session, path in _session_paths(record):
-        index = path.with_name(session + policy.SESSION_SUFFIX)
+        index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
         try:
-            with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
+            gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
+            with _locked(gate), held(gate), _locked(index), held(index):
                 if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     return True
         except OSError:
@@ -463,94 +552,179 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
             # every change still requires the writer gate and index lock, followed by a fresh read.
             if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                 return True
+        except _SessionInventoryUnreadable:
+            raise
+        except (RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+            continue  # An unknown session cannot bind an unrelated deletion.
     return False
 
 
-def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
+def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, sessions: list) -> None:
+    """Check damage using this deletion pass's listing, without consuming another pass.
+
+    Ledger events cannot exclude an accepted current-task binding with no event yet. No damaged
+    bytes, unrelated event or obsolete legacy copy can prove that this scope owns no session file.
+    Scope files may already be gone; completion still requires checked session cleanup.
+    """
+    from g6.harness.workflow.session_store import _read_state
+
+    if scope == "project":
+        return  # Whole-project removal needs no session decoding.
+    for session, path in sessions:
+        index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
+        try:
+            if _read_state(index, session, preserve_io_errors=True) is None and path == index:
+                raise RecordUnreadable("a listed session state can no longer be read")
+            continue
+        except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+            pass
+        # Recheck damage under the gate. A busy but readable unrelated session is not a blocker.
+        gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
+        with _locked(gate), held(gate), _locked(index), held(index):
+            try:
+                if _read_state(index, session, preserve_io_errors=True) is None and path == index:
+                    raise RecordUnreadable("a listed session state can no longer be read")
+                continue
+            except OSError:
+                raise _RemovalFailed(0) from None
+            except (RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+                raise RecordUnreadable("the session state cannot be read") from None
+
+
+def _delete_sessions(record: ProjectRecord, scope: str, ident: str, *, unreadable_runs: set[str] | None = None) -> int:
     """Scrub readable scope references, one session at a time, until an empty pass (at most three passes)."""
     removed = 0
     scanned = False
     retained = None
-    for _ in range(3):
-        affected = failed = unreadable_scan = False
-        try:
-            sessions = _session_paths(record)
-        except OSError:
-            raise _RemovalFailed(removed) from None
-        for session, path in sessions:
-            named = False
-            index = path.with_name(session + policy.SESSION_SUFFIX)
-            usage = index.with_name(session + policy.SESSION_ACCOUNTING)
-            paths = [index, index.with_name(index.name + policy.PART),
-                     usage, usage.with_name(usage.name + policy.PART)]
-            acquired = False
+    try:
+        for _ in range(3):
+            affected = failed = unreadable_scan = False
             try:
-                with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
-                    acquired = True
-                    if scope == "project":
-                        if any(os.path.lexists(p) for p in paths):
-                            affected = named = True
-                            removed += _remove(paths)
-                        continue
-                    readable = _read_session_files(record, session, index)
-                    if not any(_names_scope(body, scope, ident) for _, body in readable):
-                        continue
-                    affected = named = True
-                    staying = sorted({tuple(pair) for _, body in readable for pair in body.get("runs", [])
-                                      if not (pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))})
-                    tasks = sorted({pair[0] for pair in staying})
-                    # Only a session with no remaining task needs the project-wide retained-event scan.
-                    if not tasks:
-                        if not scanned:
-                            scanned = True
-                            try:
-                                retained = _session_times(record)
-                            except (RecordUnreadable, EventRefused, OSError):
-                                retained = None
-                        if retained is None:
-                            failed = unreadable_scan = True
+                sessions = _session_paths(record)
+                _check_session_deletion(record, scope, ident, sessions=sessions)
+            except RecordUnreadable as bad:
+                bad.removed = removed
+                raise
+            except OSError:
+                raise _RemovalFailed(removed) from None
+            for session, path in sessions:
+                named = False
+                try:
+                    index = _session_on_disk(path.with_name(session + policy.SESSION_STATE))
+                    paths = _session_files(index, session)
+                except OSError:
+                    raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
+                acquired = False
+                try:
+                    gate = _session_on_disk(path.with_name(session + policy.SESSION_WRITER))
+                    with _locked(gate), held(gate), _locked(index), held(index):
+                        acquired = True
+                        if scope == "project":
+                            if any(_fs_probe.exists(p) for p in paths):
+                                affected = named = True
+                                removed += _remove(paths)
                             continue
-                        tasks = sorted(getattr(retained, "tasks", {}).get(session, set()))
-                        if scope == "task":
-                            tasks = [task for task in tasks if task != ident]
-                    paths = [p for p, _ in readable]
-                    if not tasks and (retained is None or session not in retained):
-                        removed += _change_session_files(paths)
-                        continue
-                    updates = []
-                    for candidate, body in readable:
-                        if candidate.name.endswith(policy.PART) or not _names_scope(body, scope, ident):
+                        # Recheck after scope removal too: damage between the preflight and this gate
+                        # must leave an unfinished receipt, never a false successful deletion.
+                        if path == index or _fs_probe.exists(index):
+                            from g6.harness.workflow.session_store import _read_state
+
+                            named = True
+                            if _read_state(index, session) is None:
+                                raise RecordUnreadable("a listed session state can no longer be read")
+                            named = False
+                        readable = _read_session_files(record, session, index)
+                        if not any(_names_scope(body, scope, ident) for _, body in readable):
                             continue
-                        if "runs" in body:
-                            runs = [pair for pair in body["runs"] if not (
-                                pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))]
-                            updates.append((candidate, canonical({**body, "runs": runs}) + "\n"))
-                        elif scope == "task" and body["current_task"] == ident:
+                        affected = named = True
+                        authority = [(p, body) for p, body in readable if "index" in body]
+                        committed = authority or [(p, body) for p, body in readable
+                                                  if not os.path.normcase(p.name).endswith(policy.PART)]
+                        parts = [p for p, body in readable if os.path.normcase(p.name).endswith(policy.PART)
+                                 and _names_scope(body, scope, ident)]
+                        if committed and not any(_names_scope(body, scope, ident) for _, body in committed):
+                            if authority and any(not os.path.normcase(p.name).endswith(policy.PART) and "index" not in body
+                                                 and _names_scope(body, scope, ident) for p, body in readable):
+                                from g6.harness.workflow.session_store import _discard_legacy
+
+                                removed += _discard_legacy(index, session, strict=True)
+                            removed += _remove(parts)
+                            continue
+                        if authority:
+                            from g6.harness.workflow.session_store import _discard_legacy
+
+                            # Already-published state remains the retry target if an obsolete peer is busy.
+                            removed += _discard_legacy(index, session, strict=True)
+                        # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
+                        paths = [p for p in paths if not os.path.normcase(p.name).endswith(policy.PART)
+                                 or os.path.normcase(p.name) == os.path.normcase(index.name + policy.PART)
+                                 or any(os.path.normcase(str(p)) == os.path.normcase(str(part)) for part in parts)]
+                        staying = sorted({tuple(pair) for _, body in (authority or readable)
+                                          for pair in body.get("accounting", body).get("runs", [])
+                                          if not (os.path.normcase(pair[0]) == os.path.normcase(ident)
+                                                  if scope == "task" else pair[1] == int(ident, 16))})
+                        tasks = sorted({pair[0] for pair in staying})
+                        # Only a session with no remaining task needs the project-wide retained-event scan.
+                        if not tasks:
+                            if not scanned:
+                                scanned = True
+                                try:
+                                    retained = (_session_times(record, unreadable_runs=unreadable_runs)
+                                                if unreadable_runs else _session_times(record))
+                                except (RecordUnreadable, EventRefused, OSError):
+                                    retained = None
+                            if retained is None:
+                                failed = unreadable_scan = True
+                                continue
+                            tasks = sorted(getattr(retained, "tasks", {}).get(os.path.normcase(session), set()))
+                            if scope == "task":
+                                tasks = [task for task in tasks if os.path.normcase(task) != os.path.normcase(ident)]
+                        if not tasks and (retained is None or (getattr(retained, "complete", True)
+                                                              and os.path.normcase(session) not in retained)):
+                            removed += _change_session_files(paths)
+                            continue
+                        from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
+
+                        state, usage = load_pair(record, session, "0" * 64, cleanup=False)
+                        runs = [pair for pair in usage["runs"] if not (
+                            os.path.normcase(pair[0]) == os.path.normcase(ident)
+                            if scope == "task" else pair[1] == int(ident, 16))]
+                        if scope == "task" and os.path.normcase(state["current_task"]) == os.path.normcase(ident):
                             if not tasks:
-                                raise _RemovalFailed(0)
-                            updates.append((candidate, canonical({**body, "current_task": tasks[0]}) + "\n"))
-                    # Only matching parts go; unrelated readable and unreadable parts stay byte-for-byte.
-                    changed = [p for p, body in readable if not p.name.endswith(policy.PART)
-                               or _names_scope(body, scope, ident)]
-                    removed += _change_session_files(changed, updates)
-            except (OSError, RecordUnreadable) as bad:
-                removed += getattr(bad, "removed", 0)
-                if scope == "project" and not acquired and isinstance(bad, OSError) and not isinstance(bad, TimeoutError):
-                    # An unopenable lock cannot be held by a writer. Remove damage without reading it.
-                    try:
-                        affected = True
-                        removed += _remove(paths)
-                        continue
-                    except OSError as failure:
-                        removed += getattr(failure, "removed", 0)
-                if named or scope == "project" or any(
-                        _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
-                    failed = True
-        if failed:
-            raise _RemovalFailed(removed, unreadable_scan=unreadable_scan)
-        if not affected:
-            return removed
-    raise _RemovalFailed(removed)
+                                if getattr(retained, "complete", True):
+                                    raise _RemovalFailed(0)
+                                # Keep an unproven-unbound session, without retaining the deleted task binding.
+                                # The index requires a hex task even when there is no known replacement task.
+                                tasks = ["0" * 64 if ident.casefold() != "0" * 64 else "f" * 64]
+                            state = {**state, "current_task": tasks[0]}
+                        document = dict(schema=STATE_SCHEMA, version=1, index=state,
+                                        accounting={**usage, "runs": runs})
+                        # Publication replaces the entire state, then obsolete legacy peers are removed last.
+                        removed += _change_session_files(paths, [(index, canonical(document) + "\n")])
+
+                except _SessionInventoryUnreadable:
+                    raise
+                except (OSError, RecordUnreadable, ValueError, TypeError) as bad:
+                    removed += getattr(bad, "removed", 0)
+                    if scope == "project" and not acquired and isinstance(bad, OSError) and not isinstance(bad, TimeoutError):
+                        # An unopenable lock cannot be held by a writer. Remove damage without reading it.
+                        try:
+                            affected = True
+                            removed += _remove(paths)
+                            continue
+                        except OSError as failure:
+                            removed += getattr(failure, "removed", 0)
+                    if named or scope == "project" or any(
+                            _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
+                        failed = True
+            if failed:
+                raise _RemovalFailed(removed, unreadable_scan=unreadable_scan)
+            if not affected:
+                return removed
+        raise _RemovalFailed(removed)
+    except (OSError, RecordUnreadable) as bad:
+        bad.removed = max(removed, getattr(bad, "removed", 0))
+        raise
 
 
 def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, list[str]] | None,
@@ -562,41 +736,61 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     removed = 0
     for session, path in _session_paths(record):
         try:
-            index = path.with_name(session + policy.SESSION_SUFFIX)
-            with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
+            index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
+            gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
+            with _locked(gate), held(gate), _locked(index), held(index):
                 index_time = datetime.fromtimestamp(path.stat().st_mtime, UTC)
-                if index_time >= snapshot_at or session in retained:
+                if index_time >= snapshot_at or os.path.normcase(session) in retained:
                     continue
                 if (moment - index_time).total_seconds() < policy.RETENTION_DAYS["sessions"] * 86400:
                     continue
-                times = (before or {}).get(session, [])
+                times = (before or {}).get(os.path.normcase(session), [])
                 newest = (max(datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC) for at in times)
                           if times else index_time)
                 if (moment - newest).total_seconds() > policy.RETENTION_DAYS["sessions"] * 86400:
-                    usage = index.with_name(session + policy.SESSION_ACCOUNTING)
-                    removed += _change_session_files([index, index.with_name(index.name + policy.PART),
-                                                     usage, usage.with_name(usage.name + policy.PART)])
-        except (OSError, RecordUnreadable, ValueError, TypeError):
+                    removed += _change_session_files(_session_files(index, session))
+        except (OSError, RecordUnreadable, ValueError, TypeError) as failure:
+            removed += getattr(failure, "removed", 0)
             continue
     return removed
 
 
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
            _locked_record: ProjectRecord | None = None) -> dict:
+    """Keep unreadable deletion results complete enough for both Python and MCP callers."""
+    from g6.core.guidance_builders import envelope_fields, warning_card
+
+    try:
+        result = _delete(project, scope=scope, ident=ident, by=by, now=now, _locked_record=_locked_record)
+    except (RecordUnreadable, OSError) as bad:
+        result = {"status": "incomplete", "removed": 0,
+                  "why": "The record could not be read; deletion is incomplete. Ask again to finish the deletion.",
+                  **({"code": bad.code} if isinstance(bad, RecordUnreadable) else {})}
+    if result["status"] == "incomplete" and result.get("code") == RecordUnreadable.code:
+        code = RecordUnreadable.code
+        return {**result, "code": code, **envelope_fields(
+            reliability_label="qualified-draft", warning_card=warning_card(
+                code, result["why"], "Ask again to finish the deletion."), evidence=[])}
+    return result
+
+
+def _delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
+            _locked_record: ProjectRecord | None = None) -> dict:
     """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
     if not isinstance(by, str) or not by.strip():
         return {"status": "refused", "removed": 0, "why": "a deletion names who asked for it"}
     if not (scope == "project" and ident in ("", project)
-            or scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(ident)
-            or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
+            or scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(os.path.normcase(ident))
+            or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(os.path.normcase(ident))):
         return {"status": "refused", "removed": 0,
                 "why": "a deletion names a run, a task of this project, or the project"}
     results = []
 
-    def incomplete(why: str) -> dict:
+    def incomplete(why: str, code: str = "") -> dict:
         removed = sum(r['removed'] for r in results)
+        diagnostic = {"code": code} if code else {}
         if not removed:
-            return {'status': 'incomplete', 'removed': 0, 'why': why}
+            return {'status': 'incomplete', 'removed': 0, 'why': why, **diagnostic}
         receipt = None
         for one in cleanup_ids(project):
             try:
@@ -611,12 +805,12 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
                        + ('The deletion receipt is still kept. ' if receipt is not None else
                           'No receipt for this deletion is available. ')
                        + 'The removed count covers only this run.',
-                **({'receipt': receipt} if receipt is not None else {})}
+                **({'receipt': receipt} if receipt is not None else {}), **diagnostic}
 
     try:
         for one in reversed(cleanup_ids(project)):
             root = ProjectRecord(one).root
-            if one != project and not root.exists():
+            if one != project and not _fs_probe.exists(root):
                 continue
             one_ident = one if scope == 'project' and ident in ('', project) else ident
             result = (_delete_locked(_locked_record, scope=scope, ident=one_ident, moment=_now(now))
@@ -626,11 +820,12 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
             if result['status'] == 'incomplete':
                 if one == project and len(results) == 1:
                     return result  # keep the per-record progress and remaining-work explanation intact
-                return incomplete(result['why'])  # a failed legacy step leaves the current record untouched
+                return incomplete(result['why'], result.get('code', ''))
             if one != project and scope == 'project' and result['status'] == 'deleted':
                 shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
-    except OSError:
-        return incomplete('a record folder could not be removed; nothing is reported as deleted')
+    except (OSError, RecordUnreadable) as bad:
+        return incomplete('a record folder could not be removed; nothing is reported as deleted',
+                          bad.code if isinstance(bad, RecordUnreadable) else '')
     done = [r for r in results if r['status'] == 'deleted']
     if not done:
         return results[0]
@@ -649,20 +844,23 @@ def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: date
         return refused("a deletion names who asked for it")
     if scope == "project" and ident in ("", project):
         ident = project
-    elif not (scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(ident)
-              or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
+    elif not (scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(os.path.normcase(ident))
+              or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(os.path.normcase(ident))):
         return refused("a deletion names a run, a task of this project, or the project")
     record, moment = ProjectRecord(project), _now(now)
-    if not record.root.is_dir() and scope != "project":
+    if not _fs_probe.is_dir(record.root) and scope != "project":
         return refused("no such " + scope + " in this project's record")
     try:
         if _receipt_lock_unopenable(record):
             raise OSError
         with _locked(_receipt_path(record)):
             return _delete_locked(record, scope=scope, ident=ident, moment=moment)
-    except OSError:
-        return {"status": "incomplete", "removed": 0, "why":
-                "A file of the record is in use. Nothing was removed. Ask again to finish the deletion."}
+    except (OSError, RecordUnreadable) as bad:
+        return {"status": "incomplete", "removed": 0,
+                "why": ("The record could not be read. " if isinstance(bad, RecordUnreadable) else
+                        "A file of the record is in use. ") +
+                       "Nothing was removed. Ask again to finish the deletion.",
+                **({"code": bad.code} if isinstance(bad, RecordUnreadable) else {})}
 
 
 def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: datetime) -> dict:
@@ -672,30 +870,96 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
     removed = 0
     remaining = "inspection files, scope files, bound entries, session files and the receipt"
     unreadable = []
+    warnings = []
 
-    def incomplete() -> dict:
+    def delete_sessions() -> int:
+        unknown = {warning["part"]["task"].casefold() for warning in warnings}
+        return (_delete_sessions(record, scope, ident, unreadable_runs=unknown) if unknown else
+                _delete_sessions(record, scope, ident))
+
+    def incomplete(failure: Exception) -> dict:
         return {"status": "incomplete", "removed": removed,
                 "why": f"Removed {removed} record files or bound entries; {remaining} remain unfinished. "
-                       "A file may be open elsewhere. Ask again to finish the deletion."}
+                       + ("Part of the record cannot be read. " if isinstance(failure, RecordUnreadable) else
+                          "A file may be open elsewhere. ") + "Ask again to finish the deletion.",
+                **({"code": failure.code} if isinstance(failure, RecordUnreadable) else {}),
+                **({"warnings": [*warnings, {"code": RecordUnreadable.code,
+                                  "message": "The receipts file was refused; its bytes were kept.",
+                                  "next_step": "Check access to the workflow record and retry deletion.",
+                                  "part": {"name": "receipts file", "root": "workflow record",
+                                           "path": policy.RECEIPTS}}]}
+                   if isinstance(failure, _ReceiptRefused) else
+                   {"warnings": [*warnings, {"code": RecordUnreadable.code,
+                                            "message": "The sessions inventory cannot be read; deletion is unfinished.",
+                                            "next_step": "Check access to the workflow record and retry deletion.",
+                                            "part": {"name": "sessions inventory", "root": "workflow record"}}]}
+                   if isinstance(failure, _SessionInventoryUnreadable) else
+                   {"warnings": warnings} if warnings else {})}
 
     def completed(receipt: dict) -> dict:
         return {"status": "deleted", "removed": removed, "receipt": receipt, "kept": _kept(scope),
+                **({"warnings": warnings} if warnings else {}),
                 **({"unreadable_removed": unreadable} if unreadable else {})}
 
     try:
         # Admission and every step, including failure accounting, share this single hold.
+        try:
+            _check_session_names(record)
+        except RecordUnreadable as bad:
+            remaining = "session files because a session part cannot be checked, and the receipt"
+            return incomplete(bad)
+        if scope == "task":
+            try:
+                ident = _fs_probe.on_disk(record.root / "tasks" / ident).name
+            except OSError:
+                raise RecordUnreadable("the task directory cannot be read") from None
+            for task in _safe_tasks(record):
+                if task.casefold() == ident.casefold():
+                    continue
+                folder = record.root / "tasks" / task / "runs"
+                if _through_link(folder, record.root):
+                    continue
+                try:
+                    tuple(folder.iterdir())
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+                except OSError:
+                    warnings.append({"code": RecordUnreadable.code,
+                                     "message": "Another task's runs inventory cannot be read; it was skipped.",
+                                     "next_step": "Check access to that task's workflow record and retry inspection.",
+                                     "part": {"name": "task runs inventory", "root": "workflow record", "task": task}})
+        elif scope == "run":
+            tasks = []
+            for task in _safe_tasks(record):
+                folder = record.root / "tasks" / task / "runs"
+                if _through_link(folder, record.root):
+                    continue
+                # An absent name needs no spelling lookup. Unknown metadata still blocks;
+                # an unrelated unreadable inventory is only a warning for this deletion.
+                if not _fs_probe.exists(folder / (ident + policy.RUN_SUFFIX)):
+                    try:
+                        tuple(folder.iterdir())
+                    except (FileNotFoundError, NotADirectoryError):
+                        pass
+                    except OSError:
+                        warnings.append({"code": RecordUnreadable.code,
+                                         "message": "Another task's runs inventory cannot be read; it was skipped.",
+                                         "next_step": "Check access to that task's workflow record and retry inspection.",
+                                         "part": {"name": "task runs inventory", "root": "workflow record", "task": task}})
+                    continue
+                path = record.run_chain(task, ident).path
+                if not tasks:
+                    ident = path.name[:-len(policy.RUN_SUFFIX)]
+                tasks.append(task)
         if scope == "project":
             targets = [p for p in record.root.iterdir() if p.name not in (policy.RECEIPTS, policy.SESSIONS)
-                       and not (p.is_file() and p.name.endswith(policy.LOCK))]
+                       and not (_fs_probe.is_file(p) and p.name.endswith(policy.LOCK))]
             chains = []
         elif scope == "task":
             targets = [record.root / "tasks" / ident] if not _through_link(
-                record.root / "tasks", record.root) and os.path.lexists(record.root / "tasks" / ident) else []
+                record.root / "tasks", record.root) and _fs_probe.exists(record.root / "tasks" / ident) else []
             chains = _bound_chains(record, scope, targets)
         else:
-            tasks = [t for t in _safe_tasks(record) if not _through_link(
-                record.root / "tasks" / t / "runs", record.root)
-                and os.path.lexists(record.run_chain(t, ident).path)]
             targets = [path for task in tasks for path in _run_files(record, task, ident)]
             chains = _bound_chains(record, scope, targets)
         line_only = False
@@ -713,7 +977,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             if line_only:
                 unfinished_at = next((row["at"] for row in _receipt_lines(record)[0]
                                       if (row["scope"], row["scope_id_sha256"], row["reason"]) ==
-                                      (scope, sha256(ident), "deletion_unfinished")), None)
+                                      (scope, _receipt_id(scope, ident), "deletion_unfinished")), None)
             if line_only and unfinished_at is None:
                 return refused("no such " + scope + " in this project's record")
         started = False
@@ -721,6 +985,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             _receipt(record, scope, ident, 0, moment, "deletion_unfinished")
             started = True
             if line_only:
+                removed += delete_sessions()
                 removed += _drop_export(record, written_before=datetime.strptime(
                     unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)
                 remaining = "the receipt update"
@@ -731,7 +996,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             removed += entries + files
             removed += _remove(targets)
             remaining = "session files and the receipt"
-            removed += _delete_sessions(record, scope, ident)
+            removed += delete_sessions()
             if scope != "project":
                 removed += _drop_export(record)
             if scope == "project":
@@ -743,7 +1008,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             remaining = "the receipt update"
             receipt = _receipt(record, scope, ident, removed, moment, "deletion_requested")
             return completed(receipt)
-        except OSError as bad:
+        except (OSError, RecordUnreadable) as bad:
             removed += getattr(bad, "removed", 0)
             if getattr(bad, "unreadable_scan", False):
                 remaining = "session files because another part of the record cannot be read, and the receipt"
@@ -754,11 +1019,12 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                                        else "deletion_unfinished")
                     if remaining == "the receipt update":
                         return completed(receipt)
-                except OSError:
-                    pass
-            return incomplete()
-    except OSError:
-        return incomplete()
+                except (OSError, RecordUnreadable) as receipt_failure:
+                    if isinstance(receipt_failure, RecordUnreadable):
+                        return incomplete(receipt_failure)
+            return incomplete(bad)
+    except (OSError, RecordUnreadable) as bad:
+        return incomplete(bad)
 
 
 def expire(project: str, *, now: datetime | None = None) -> dict:
@@ -766,69 +1032,102 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
     results = [_expire_one(one, now=now) for one in cleanup_ids(project)]
     removed = sum(r['removed'] for r in results)
     result = next((r for r in results if r['removed']), results[0])
-    return {**result, 'removed': removed}
+    warnings = [warning for result in results for warning in result.get("warnings", [])]
+    return {**result, 'removed': removed,
+            **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+
+
+def _expiry_warning(warnings: list[dict], part: str, path: str) -> None:
+    if any(warning["part"] == {"name": part, "root": "workflow record", "path": path} for warning in warnings):
+        return
+    warnings.append({"code": RecordUnreadable.code,
+                     "message": "Part of expiry is unknown; the unreadable part was skipped.",
+                     "next_step": "Check access to the workflow record and retry expiry.",
+                     "part": {"name": part, "root": "workflow record", "path": path}})
 
 
 def _expire_one(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     removed = 0
+    warnings: list[dict] = []
+
+    def result() -> dict:
+        return {"status": "expired" if removed else "nothing", "removed": removed,
+                **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+
     try:
         record, moment = ProjectRecord(project), _now(now)
-        if not record.root.is_dir():
+        if not _fs_probe.is_dir(record.root):
             return {"status": "nothing", "removed": 0}
-    except OSError:
-        return {"status": "nothing", "removed": 0}
+    except Exception:  # Housekeeping reports the failed part without replacing the main answer.
+        _expiry_warning(warnings, "record root", ".")
+        return result()
 
-    def attempt(operation, *args):
+    def attempt(part, path, operation, *args, **kwargs):
         nonlocal removed
         try:
-            removed += operation(*args)
-        except OSError as bad:
+            removed += operation(*args, **kwargs)
+        except Exception as bad:  # A failed housekeeping part cannot erase earlier removal counts.
             removed += getattr(bad, "removed", 0)
+            _expiry_warning(warnings, part, path)
 
     def old(entries_at: list[str], kind: str) -> bool:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
 
     try:
+        # Unreadable lock metadata must stop expiry before any guarded work.
+        _fs_probe.named(record.root / (policy.RECEIPTS + policy.LOCK))
         if _receipt_lock_unopenable(record):
             raise OSError
         with _locked(_receipt_path(record)):
+            try:
+                _check_session_names(record)
+            except (OSError, RecordUnreadable):
+                _expiry_warning(warnings, "sessions dir", policy.SESSIONS)
+                return result()
             snapshot_at = _now(None)
             try:
                 session_times = _session_times(record)
-            except (RecordUnreadable, EventRefused, OSError):
+            except Exception:
                 session_times = None
+                _expiry_warning(warnings, "session bindings", "tasks")
             retained = {session: list(times) for session, times in (session_times or {}).items()}
             try:
                 tasks = _safe_tasks(record)
-            except OSError:
+            except Exception:
                 tasks = ()
+                _expiry_warning(warnings, "tasks dir", "tasks")
             for task in tasks:
                 folder = record.root / "tasks" / task
                 try:
-                    runs = sorted((folder / "runs").glob("*" + policy.RUN_SUFFIX)) if not _through_link(
-                        folder / "runs", record.root) and (folder / "runs").is_dir() else ()
-                except OSError:
+                    runs = sorted(p for p in (folder / "runs").iterdir()
+                                  if os.path.normcase(p.name).endswith(policy.RUN_SUFFIX)) if not _through_link(
+                        folder / "runs", record.root) and _fs_probe.is_dir(folder / "runs") else ()
+                except Exception:
                     runs = ()
+                    _expiry_warning(warnings, "runs dir", f"tasks/{task}/runs")
                 for run_file in runs:
-                    run = run_file.name.removesuffix(policy.RUN_SUFFIX)
+                    run = run_file.name[:-len(policy.RUN_SUFFIX)]
                     try:
                         chain = record.run_chain(task, run)
                         with _locked(chain.path):
                             events = [Event.from_body(e["body"]) for e in chain._ledger()[0].entries()]
                             if old([e.at for e in events], "events"):
                                 paths = _run_files(record, task, run)
-                                attempt(_remove, [p for p in paths if p.name != chain.path.name + policy.LOCK])
+                                attempt("run file", f"tasks/{task}/runs/{run_file.name}",
+                                        _remove, [p for p in paths if os.path.normcase(p.name)
+                                                  != os.path.normcase(chain.path.name + policy.LOCK)])
                                 # A sidecar failure must not keep references to a run whose body is gone.
-                                if not os.path.lexists(paths[0]):
+                                if not _fs_probe.exists(paths[0]):
                                     for event in events:
-                                        session = _typed_session(event)
+                                        session = os.path.normcase(_typed_session(event))
                                         if session in retained and event.at in retained[session]:
                                             retained[session].remove(event.at)
                                             if not retained[session]:
                                                 del retained[session]
-                    except (RecordUnreadable, EventRefused, OSError):
+                    except Exception:
+                        _expiry_warning(warnings, "run file", f"tasks/{task}/runs/{run_file.name}")
                         continue
                 try:
                     chain = record.annotation_chain(task)
@@ -837,45 +1136,60 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                     with _locked(chain.path):
                         notes = [Event.from_body(e["body"]) for e in chain._ledger()[0].entries()]
                         if old([e.at for e in notes], "annotations"):
-                            attempt(_remove, [p for p in chain.files() if p.name != chain.path.name + policy.LOCK])
-                except (RecordUnreadable, EventRefused, OSError):
-                    pass
+                            attempt("annotations file", f"tasks/{task}/{policy.ANNOTATIONS}",
+                                    _remove, [p for p in chain.files() if os.path.normcase(p.name)
+                                              != os.path.normcase(chain.path.name + policy.LOCK)])
+                except Exception:
+                    _expiry_warning(warnings, "annotations file", f"tasks/{task}/{policy.ANNOTATIONS}")
             for name, kind in ((policy.DECISIONS, "decisions"), (policy.FEEDBACK, "feedback")):
-                attempt(_expire_chain_files, record, name, kind, moment)
-            attempt(_drop_export, record, moment)
+                attempt(f"{kind} file", name, _expire_chain_files, record, name, kind, moment,
+                        warnings=warnings, tasks=tasks)
+            attempt("inspection files", policy.INSPECTION, _drop_export, record, moment)
             try:
                 _prune(record)
             except Exception:  # housekeeping changes neither count nor result
                 pass
-            attempt(_expire_sessions, record, moment, session_times,
+            attempt("sessions dir", policy.SESSIONS, _expire_sessions, record, moment, session_times,
                     (retained if session_times is not None else None, snapshot_at))
-            result = {"status": "expired" if removed else "nothing", "removed": removed}
+            reply = result()
             try:
-                rows, dropped = _receipt_lines(record)
+                rows, dropped = _receipt_lines(record, observe_only=True)
                 kept = [row for row in rows if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
                 if dropped or len(kept) != len(rows):
                     _write_receipts(record, kept)
-            except OSError:
-                pass
+            except _RemovalFailed:
+                # Unread bytes cannot establish that no receipt is due.
+                _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
+            except Exception:
+                _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
             if removed:
                 try:
-                    result["receipt"] = _receipt(record, "project", project, removed, moment, "expired")
-                except OSError:
-                    pass
-            return result
-    except OSError:
-        return {"status": "expired" if removed else "nothing", "removed": removed}
+                    reply["receipt"] = _receipt(record, "project", project, removed, moment, "expired")
+                except Exception:
+                    _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
+            return {**reply, **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+    except Exception:
+        _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
+        return result()
 
 
-def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: datetime) -> int:
+def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: datetime, *,
+                        warnings: list[dict] | None = None, tasks: tuple[str, ...] | None = None) -> int:
     """Chained stores later slices keep (decisions, feedback): each goes whole once its newest entry is past its
     period. Their entries carry ``at`` in the body."""
     removed = 0
-    for path in [record.root / name, *(record.root / "tasks" / task / name for task in _safe_tasks(record))]:
-        if not os.path.lexists(path):
-            continue
-        chain = Chain(path, head=True)
+    warnings = warnings if warnings is not None else []
+    if tasks is None:
         try:
+            tasks = _safe_tasks(record)
+        except (OSError, RecordUnreadable):
+            tasks = ()
+            _expiry_warning(warnings, "tasks dir", "tasks")
+    for path in [record.root / name, *(record.root / "tasks" / task / name for task in tasks)]:
+        try:
+            if not _fs_probe.exists(path):
+                continue
+            chain = Chain(path, head=True)
             with chain.open(write=False) as held:
                 times = [entry["body"].get("at", "") for entry in held.entries()]
                 if times and all(times) and _age_days(max(times), moment) > policy.RETENTION_DAYS[kind]:
@@ -883,9 +1197,12 @@ def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: dat
                         removed += _remove([p for p in chain.files() if p.name != chain.path.name + policy.LOCK])
                     except OSError as bad:
                         removed += getattr(bad, "removed", 0)
+                        _expiry_warning(warnings, f"{kind} file", path.relative_to(record.root).as_posix())
         except OSError as bad:
             removed += getattr(bad, "removed", 0)
-        except (RecordUnreadable, ValueError, TypeError, AttributeError):
+            _expiry_warning(warnings, f"{kind} file", path.relative_to(record.root).as_posix())
+        except Exception:
+            _expiry_warning(warnings, f"{kind} file", path.relative_to(record.root).as_posix())
             continue
     return removed
 
@@ -898,25 +1215,33 @@ def _shown(event: Event) -> dict:
     return {**body, "sha256": digest(body)}
 
 
-def export(project: str, *, now: datetime | None = None, self_lines: list[str] | None = None) -> Path:
+def export(project: str, *, now: datetime | None = None, self_lines: list[str] | None = None,
+           summary: dict | None = None) -> Path:
     """Write ``inspection.json`` in the project's folder (readable by its owner only, written whole and moved into
     place) and return where it is. It lists each task's runs in order, each run's recorded entries with their
-    provenance (host observations apart from corrections and derived entries), and repeated rounds as rework."""
+    provenance (host observations apart from corrections and derived entries), and repeated rounds as rework.
+    ``summary``, when supplied, receives counts from this snapshot only after both writes succeed."""
     record, moment = ProjectRecord(project), _now(now)
     admit(record.root / policy.INSPECTION)
     with nullcontext() if _receipt_lock_unopenable(record) else _locked(_receipt_path(record)):
         receipt_count = len(receipts(project))
         try:
             _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
-        except OSError:
+        except (OSError, RecordUnreadable):
             pass  # Cleanup is housekeeping; the export can still replace the inspection files.
-        tasks = []
+        tasks, labels, retained, missing = [], [], [], []
         for task in _safe_tasks(record):
-            notes = record.annotations(task)
+            try:
+                notes, unread = record.annotations(task, now=moment), []
+            except RecordUnreadable:
+                notes, unread = (), ["annotations"]
+                missing.append("annotations")
+            labels.extend(notes)
             runs = []
-            for run in record.runs(task):
+            for run in record.runs(task, now=moment, notes=notes):
                 observed, rounds = [], 0
-                for event in record.events(task=task, run=run):
+                for event in record.events(task=task, run=run, now=moment):
+                    retained.append(event)
                     row = _shown(event)
                     if event.kind == "loop_round":
                         rounds += 1
@@ -927,8 +1252,9 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
                         row["superseded_by"] = later[-1]
                     observed.append(row)
                 runs.append({"run": run, "rounds": rounds, "rework_rounds": max(0, rounds - 1), "observed": observed,
-                             "derived": [_shown(n) for n in notes if n.run == run]})
-            tasks.append({"task": task, "runs": runs})
+                             "derived": [_shown(n) for n in notes
+                                         if os.path.normcase(n.run) == os.path.normcase(run)]})
+            tasks.append({"task": task, "runs": runs, **({"missing": unread} if unread else {})})
         body = {"schema": INSPECTION_SCHEMA, "policy_version": policy.POLICY_VERSION, "project": project,
                 "written_at": _stamp(moment),
                 "expires_at": _stamp(moment + timedelta(days=policy.RETENTION_DAYS["exports"])),
@@ -939,10 +1265,15 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
         write_whole(path, json.dumps(body, indent=1) + "\n")
         from g6.harness.workflow import record_md
 
-        retained = record.events()
-        labels = [label for task in {e.task for e in retained} for label in record.annotations(task)]
-        write_whole(record.root / policy.RECORD_MD, record_md.render([*retained, *labels], recording=policy.enabled()[0],
-                                                                   self_lines=self_lines))
+        on, why = policy.enabled()
+        text = record_md.render([*retained, *labels], recording=on, self_lines=self_lines)
+        if missing:
+            text += "\nAnnotations could not be read; recorded measurements above remain available.\n"
+        write_whole(record.root / policy.RECORD_MD, text)
+        if summary is not None:
+            summary.update(tasks=len(tasks), runs=sum(len(task["runs"]) for task in tasks), events=len(retained),
+                           counts=record_md.counts(retained) if on else {}, recording=on,
+                           **({"recording_note": why} if why else {}))
         return path
 
 
@@ -979,9 +1310,10 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         raise ValueError(f"it needs the name of who asked (at most {MAX_NAME} characters)")
     def held(scope: str) -> bool:     # a run's or task's files, or an entry bound to it in another file
         pattern = _HEX32 if scope == "run" else _HEX64
-        if not isinstance(ident, str) or not pattern.fullmatch(ident):
+        if not isinstance(ident, str) or not ident.isascii() or not pattern.fullmatch(ident.casefold()):
             return False
-        if ((any(e.run == ident for e in events.values()) if scope == "run" else ident in _safe_tasks(record))
+        if ((any(e.run.casefold() == ident.casefold() for e in events.values()) if scope == "run" else
+             ident.casefold() in {t.casefold() for t in _safe_tasks(record)})
                 or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
             return True
         try:
@@ -996,6 +1328,8 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         result = delete(record.project, scope=scope, ident=record.project if scope == "project" else ident,
                         by=by, now=moment, _locked_record=record)
         if result["status"] == "incomplete":
+            if result.get("code") == RecordUnreadable.code:
+                raise RecordUnreadable(result["why"])
             raise ValueError(result["why"])
         return result["status"] == "deleted"
     return write
@@ -1021,7 +1355,7 @@ def _decision(record: ProjectRecord, row: dict, events: dict[str, Event], moment
 
     def write() -> bool:
         store = decisions.Decisions(record.project)
-        mine = [body for body in store.held(task=row["task"]) if body["intervention"] == row["intervention"]]
+        mine = [body for body in store._held(task=row["task"]) if body["intervention"] == row["intervention"]]
         if mine and (mine[-1]["decision"], mine[-1]["scope"]) == (row["decision"], scope):
             return False               # the same file applied again adds nothing
         store.record(row["intervention"], row["decision"], task=row["task"], scope=scope, by=row["by"],
@@ -1041,7 +1375,7 @@ def _feedback_choice(record: ProjectRecord, row: dict, events: dict[str, Event],
 
     def write() -> bool:
         store = FeedbackStore(record.project)
-        latest = next((e["body"]["choice"] for e in reversed(store.entries()) if e["kind"] == "opt"), "")
+        latest = next((e["body"]["choice"] for e in reversed(store._entries()) if e["kind"] == "opt"), "")
         if latest == row["choice"]:
             return False               # the same file applied again adds nothing
         store.opt(row["choice"], by=row["by"], at=_stamp(moment), via="corrections")
@@ -1077,6 +1411,39 @@ def _read_corrections(path: Path) -> tuple[list, list[str]]:
     return body["corrections"], []
 
 
+def _correction_checkpoint(record: ProjectRecord) -> tuple[Path, dict]:
+    """Digest-only replay history belongs to the person's corrections file, not to expiring effect stores.
+    An unfinished stage or invalid history cannot authorise another decision or feedback write."""
+    path = record.root / (policy.CORRECTIONS + policy.HEAD)
+    if plain(path.with_name(path.name + policy.PART)):
+        raise RecordUnreadable("a corrections replay checkpoint write is unfinished")
+    if not plain(path):
+        return path, {"schema": "workflow.corrections.applied.v1", "project": record.project, "files": {}}
+    try:
+        if path.stat().st_size > MAX_CORRECTIONS_BYTES:
+            raise ValueError
+        body = _decode_json(path.read_text(encoding="utf-8"))
+        valid = (isinstance(body, dict) and set(body) == {"schema", "project", "files"}
+                 and body["schema"] == "workflow.corrections.applied.v1" and body["project"] == record.project
+                 and isinstance(body["files"], dict) and all(
+                     isinstance(key, str) and _HEX64.fullmatch(key) and isinstance(rows, dict)
+                     and all(isinstance(number, str) and re.fullmatch(r"[1-9][0-9]*", number)
+                             and state in ("pending", "done") for number, state in rows.items())
+                     for key, rows in body["files"].items()))
+        if not valid:
+            raise ValueError
+    except (OSError, ValueError, RecursionError, MemoryError):
+        raise RecordUnreadable("its corrections replay checkpoint cannot be read") from None
+    return path, body
+
+
+def _save_correction_checkpoint(path: Path, body: dict) -> None:
+    text = json.dumps(body)
+    if len(text.encode("utf-8")) + 1 > MAX_CORRECTIONS_BYTES:
+        raise RecordUnreadable("its corrections replay checkpoint is full")
+    write_whole(path, text + "\n")
+
+
 def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
     """Read the person's ``corrections.json`` and apply it, all of it or none of it. Applying the same file again
     adds nothing. The result counts and names problems by line or entry number, and never repeats the file."""
@@ -1087,12 +1454,12 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
     def drop_old_export(now=None):
         try:
             _drop_export(record, now)
-        except OSError:
+        except (OSError, RecordUnreadable):
             if not cleanup_problems:
                 cleanup_problems.append("The old inspection files could not be removed now; "
                                         "expiry or the next export will remove them.")
-    if not os.path.lexists(path):
-        if record.root.is_dir():
+    if not _fs_probe.exists(path):
+        if _fs_probe.is_dir(record.root):
             with _locked(_receipt_path(record)) if receipt_lock else nullcontext():
                 drop_old_export(moment)
         return {"status": "absent", "applied": 0, "already": 0, "problems": cleanup_problems}
@@ -1108,10 +1475,24 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                     "problems": ["corrections.json is not a plain file; nothing was applied", *cleanup_problems]}
         rows, problems = _read_corrections(path)
         writes: list[Callable[[], bool]] = []
+        tracked = {str(number) for number, row in enumerate(rows, 1)
+                   if isinstance(row, dict) and row.get("action") in ("decision", "feedback")}
+        checkpoint, history, progress = None, None, {}
+        if not problems and tracked:
+            checkpoint, history = _correction_checkpoint(record)
+            if any(state == "pending" for entries in history["files"].values() for state in entries.values()):
+                return {"status": "refused", "applied": 0, "already": 0, "problems": [
+                    "A prior corrections write is unfinished; nothing was replayed. Inspect the record before "
+                    "applying another choice.", *cleanup_problems]}
+            progress = history["files"].setdefault(digest(rows), {})
+        unreadable = False
         if not problems:
             events = {e.event_id: e for e in record.events()}
             for number, row in enumerate(rows, 1):
                 try:
+                    if str(number) in tracked and progress.get(str(number)) == "done":
+                        writes.append(lambda: False)
+                        continue
                     check = ACTIONS.get(row.get("action")) if isinstance(row, dict) and isinstance(
                         row.get("action"), str) else None
                     if check is None:
@@ -1122,18 +1503,46 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                     problems.append(f"entry {number}: {bad}")
                 except RecordOff as off:                     # it would add to the record, which is off
                     problems.append(f"entry {number}: {off.why}; G6 adds nothing to it (a deletion still applies)")
-        if problems:
+                except RecordUnreadable as bad:
+                    unreadable = True
+                    problems.append(f"entry {number}: {bad.why}")
+        if problems and not unreadable:
             return {"status": "refused", "applied": 0, "already": 0, "problems": [*problems, *cleanup_problems][:20]}
         done = []
-        for number, write in enumerate(writes, 1):
+        for number, write in enumerate(writes if not problems else (), 1):
             try:
+                key = str(number)
+                track = key in tracked and progress.get(key) != "done"
+                if track:
+                    # Persist intent before the effect. A crash on either side of the effect refuses replay;
+                    # acknowledging completion only after the effect prevents renewing an expired dismissal.
+                    progress[key] = "pending"
+                    _save_correction_checkpoint(checkpoint, history)
                 done.append(write())
+                if track:
+                    progress[key] = "done"
+                    _save_correction_checkpoint(checkpoint, history)
+            except RecordUnreadable as bad:
+                unreadable = True
+                problems.append(f"entry {number}: {bad.why}")
+                if track:
+                    break  # Keep uncertain choice progress pending and fence later writes.
             except ValueError as bad:
                 problems.append(f"entry {number}: {bad}")
+                if track:
+                    break  # An uncertain choice stays pending; no later row may write past it.
         if any(done):
             drop_old_export()                                # what an earlier export showed has changed
-    return {"status": "incomplete" if problems else "applied" if any(done) else "nothing",
-            "applied": sum(done), "already": len(done) - sum(done), "problems": [*problems, *cleanup_problems][:20]}
+    result = {"status": "incomplete" if problems else "applied" if any(done) else "nothing",
+              "applied": sum(done), "already": len(done) - sum(done), "problems": [*problems, *cleanup_problems][:20]}
+    if unreadable:
+        from g6.core.guidance_builders import envelope_fields, warning_card
+
+        return {**result, "code": RecordUnreadable.code, **envelope_fields(
+            reliability_label="qualified-draft", warning_card=warning_card(
+                RecordUnreadable.code, "Part of the record cannot be read; a deletion is incomplete.",
+                "Check access to the workflow record and retry the corrections."), evidence=[])}
+    return result
 
 
 __all__ = ["ACTIONS", "BINDINGS", "CORRECTIONS_SCHEMA", "HOW_TO_CORRECT", "INSPECTION_SCHEMA", "MAX_CORRECTIONS_BYTES", "SCOPES",

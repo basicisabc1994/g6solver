@@ -14,13 +14,13 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from g6.core.ledger import digest
+from g6.core.ledger import canonical, digest
 from g6.harness import Check
 from g6.metaharness.promotion import PromotionPolicy
 
@@ -65,6 +65,141 @@ EFFECTS = ("idempotent", "reversible", "irreversible", "unknown")
 # What a run record measures; an objective names one of these.
 MEASURES = ("success", "model_calls", "wall_clock_s", "cost_usd")
 DIRECTIONS = ("max", "min", "bound")
+
+
+DATA_CAP_BYTES = 1_048_576
+
+
+def canonical_bytes_size(value: Any) -> int:
+    """The single wire/declaration byte measure, including JSON keys and delimiters."""
+    return len(canonical(value).encode("utf-8"))
+
+
+def workflow_data_problem(value: Any) -> str | None:
+    """Validate declared data, then measure its canonical JSON bytes, including keys and delimiters.
+
+    Only named runtime slots are omitted. In particular a callable container in data is invalid,
+    even when JSON's encoder would accept its list/dict base class. No rejected content is returned.
+    """
+    nodes = 0
+
+    def walk(item: Any, depth: int = 0, *, data: bool = False) -> Any:
+        nonlocal nodes
+        nodes += 1
+        if depth > 64 or nodes > 100_000:
+            raise ValueError("depth or item limit")
+        if callable(item):
+            raise ValueError("callable data")
+        if item is None or type(item) in (str, bool, int, float):
+            return item
+        if isinstance(item, Mapping):
+            out = {}
+            for key, child in item.items():
+                if type(key) is not str:
+                    raise ValueError("non-string JSON key")
+                out[walk(key, depth + 1)] = walk(child, depth + 1, data=data)
+            return out
+        if isinstance(item, (list, tuple)):
+            return [walk(child, depth + 1, data=data) for child in item]
+        if not data:
+            omitted = {
+                Workflow: {"oracle", "feedback", "patch_evaluator", "held_out_vault"},
+                Model: {"caller", "adapter_loader", "usage"},
+                Check: {"run"}, PipelineStep: {"run"},
+            }
+            if type(item) in (*omitted, Suite, SuiteCase, Objective, EvidencePolicy, Capability):
+                out = {}
+                for f in fields(item):
+                    if f.name in omitted.get(type(item), set()):
+                        continue
+                    child = getattr(item, f.name)
+                    if type(item) is Workflow and f.name == "code_root" and isinstance(child, Path):
+                        child = str(child)
+                    out[f.name] = walk(child, depth + 1, data=(
+                        type(item) is SuiteCase and f.name in ("expected", "meta")
+                        or type(item) is PipelineStep and f.name == "args"))
+                return out
+            if isinstance(item, BaseModel):
+                return walk({name: getattr(item, name) for name in type(item).model_fields}, depth + 1, data=True)
+        raise ValueError("non-JSON data")
+
+    try:
+        data = walk(value)
+        if canonical_bytes_size(data) > DATA_CAP_BYTES:
+            return "workflow data exceeds the size limit; content withheld"
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError, MemoryError):
+        return "workflow data is not bounded JSON; content withheld"
+    return None
+
+
+def workflow_configuration_problem(config: Mapping[str, Any]) -> str | None:
+    """Use the same data cap for the registry, workflows and strategy declarations on every lookup.
+
+    Factories, clocks and theory/model clients are trusted execution objects. Strategy data is not:
+    all declared attributes (including names and search spaces) participate in the JSON budget.
+    """
+    from g6.metaharness.failure_strategy import FailureTraceStrategy
+    from g6.metaharness.propose import HintStrategy, ModelStrategy
+
+    def strategy_data(arm: Any) -> Any:
+        if callable(arm):
+            raise ValueError("callable strategy")
+        if not callable(getattr(arm, "propose", None)):
+            # Bound malformed JSON too; shape errors belong to the harness's operation.
+            return arm
+        attributes = ({f.name: getattr(arm, f.name) for f in fields(arm)}
+                      if is_dataclass(arm) else dict(getattr(arm, "__dict__", {})))
+        for cls in type(arm).__mro__:
+            slots = cls.__dict__.get("__slots__", ())
+            for slot in (slots,) if isinstance(slots, str) else slots:
+                if slot not in ("__dict__", "__weakref__") and hasattr(arm, slot):
+                    attributes[slot] = getattr(arm, slot)
+        # These built-in slots contain mutable runtime state, never proposal data.
+        if type(arm) is HintStrategy:
+            attributes.pop("theories", None)
+        if type(arm) is ModelStrategy:
+            attributes.pop("llm", None)
+            attributes.pop("prompts", None)
+        if type(arm) is FailureTraceStrategy:
+            attributes.pop("llm", None)
+            attributes.pop("usage", None)
+        attributes["name"] = getattr(arm, "name", None)
+        return attributes
+
+    try:
+        if callable(config):
+            raise ValueError("callable registry")
+        declared = {}
+        for name, entry in config.items():
+            if not isinstance(entry, dict) or callable(entry):
+                raise ValueError("invalid entry")
+            data = {k: v for k, v in entry.items() if k not in ("factory", "clock", "theories", "workspace")}
+            if "strategy" in data and data["strategy"] is not None:
+                data["strategy"] = strategy_data(data["strategy"])
+            if "strategies" in data and data["strategies"] is not None:
+                if callable(data["strategies"]):
+                    raise ValueError("callable strategies")
+                if isinstance(data["strategies"], (list, tuple)):
+                    data["strategies"] = [strategy_data(arm) for arm in data["strategies"]]
+            declared[name] = data
+        return workflow_data_problem(declared)
+    except (AttributeError, TypeError, ValueError, RecursionError, MemoryError):
+        return "workflow data is not bounded JSON; content withheld"
+
+
+def workflow_strategy_problem(config: Mapping[str, Any]) -> str | None:
+    """Check strategy shape after the registry's data cap, without changing lookup's handle type."""
+    for entry in config.values():
+        declared = entry.get("strategies")
+        if declared is not None and not isinstance(declared, (list, tuple)):
+            return "strategies must be a sequence of proposer strategies"
+        arms = list(declared or ())
+        if entry.get("strategy") is not None:
+            arms.append(entry["strategy"])
+        if any(not isinstance(getattr(arm, "name", None), str) or not arm.name
+               or not callable(getattr(arm, "propose", None)) for arm in arms):
+            return "each strategy needs a non-empty name and a callable propose"
+    return None
 
 
 def _source_sha(fn: Callable[..., Any]) -> str:
@@ -302,6 +437,11 @@ class Workflow:
         return ("accept_risky",) if self.accept_risky else ()
 
     def problems(self) -> list[tuple[str, str]]:
+        problem = workflow_data_problem(self)
+        if problem:
+            return [(WORKFLOW_INVALID, problem)]
+        if not callable(self.oracle):
+            return [(WORKFLOW_INVALID, "oracle must be callable")]
         found = list(self.suite.problems())
         held = {key for c in (*self.suite.held_out, *self.suite.selection) for key in (c.case_id, c.ref()["input_sha256"])}
         shown = sorted(c.case_id for c in self.examples if c.case_id in held or c.ref()["input_sha256"] in held)

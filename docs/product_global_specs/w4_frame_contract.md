@@ -294,3 +294,25 @@ when independently known. W2a's names/signatures must be checked on integration.
 Q1, Q5, Q8 and Q16 are assumed as recommended: frame event ownership, W2a-owned
 mode/competence, extended typed write wrapper, and one event per observed fact.
 No live client protocol or release eligibility is established by this module.
+
+## Improvement check (W4c)
+
+`observe(frame, "snapshot", "before")` and `observe(frame, "snapshot", "after")`, the
+prompt hook's opening call and Stop's closing call, are each followed by one
+`improvement.check(frame)`; so is the end of `reviewing("mcp")` with a current frame.
+A direct `Frame.snapshot` call is not. The check is an observation: it starts only
+within the active allowance and its failure changes nothing. `Frame.protection()`
+returns the recorded drift (a `changed` snapshot or a `stop_improvement` breach), the
+newest snapshot event and the newest such breach; a hold, or a record that cannot be
+read, is not drift. `snapshot("pre_activation")` needs a stored complete baseline.
+Limit: `Frame.close()` does not call the check.
+
+After Stop's `after` check, the optional draft adapter calls `improvement.propose`
+and `improvement.gate` when standing and `learning_allowed()` admit them. Its fixed
+rule selects declared optional checks, or appends one fixed requirement reminder;
+session prose is not used as generated prompt text. The session, task and newest
+review/state event bind its round, with the run as fallback. An already opened
+round is not drafted again. Failures leave the hook's reply unchanged. Gating uses
+the existing confirmed workflow and its improvement budget; tests supply fake
+review execution. Approval, activation, monitoring and rollback remain on the
+existing Python surface, with no new MCP tool or automatic approval/activation.

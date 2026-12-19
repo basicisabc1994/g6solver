@@ -1,0 +1,175 @@
+1. VERDICT
+
+Changes requested: three reproduced, in-scope gaps in the stated guarantees.
+All three also fail at 929b2465 and 41249369: inherited, not newly introduced
+regressions in 929b2465..af4c2b6c. No production files were edited.
+
+Reviewer-written evidence at af4c2b6c: 108 nodes, 92 passed, 16 failed.
+The same 16 failing nodes fail on each requested baseline. The adversarial
+file alone has 6 passing nodes and 18 applicability skips on each baseline
+(the three later lazy-import sites did not exist there).
+
+The runner loads production from git archive of the named revision. It copies
+only review support/tests from the checkout. Each node, fixtures included, has
+a 90-second process watchdog; the outer process has a 1200-second timeout.
+Homes and temporary folders are fresh worktree descendants. Model calls,
+provider executables, network and git commits are prohibited by the fixtures.
+
+2. FINDINGS
+
+F1 [P1, must-close] Cold ambiguity detection ignores the second decision when
+its competence link is different or absent.
+
+Node (representative MCP case):
+tests/_review_w2bp2fu2r2/test_adversarial.py::test_second_decision_in_same_invocation_is_not_ignored[foreign_competence-no-cell-mcp]
+Also fails for python, available cells, and legacy_missing_competence (8 nodes).
+
+Failure: test_adversarial.py:80, assert not invoked:
+AssertionError: ('ambiguous invocation linked a mode decision',
+ {'mode': 'slow', 'reason': 'invalid', 'router': 'cold_rule'}, 'slow')
+For the ordinary available cell the same assertion reports fast/invalid/fast.
+
+Cause: src/g6/harness/trained_route.py:238-244, particularly line 243.
+The additional fresh-mode search requires the expected competence_event.
+A second mode_selected with the same session, task, run and invocation but a
+foreign or missing competence link is discarded before the uniqueness check.
+The first decision is therefore linked by review_invoked, without the ignored
+ack warning. Ordinary cells retain the fast allowance rather than failing safe.
+
+The foreign-link variant appends two schema-valid events using REAL_APPEND.
+The incomplete variant appends one legacy-envelope event through production
+ProjectRecord.append: it is a readable event but fails the mode schema, and is
+still a contradictory second decision in this invocation. No reader is stubbed.
+The missing-feature case violates the explicit exactly-one-fresh-mode-event
+ruling even though its allowance is already slow.
+
+929b2465: FAIL, all 8. 41249369: FAIL, all 8. Inherited; must-close, not a limit.
+
+F2 [P1, must-close] Trained read-back accepts two fully matching, contradictory
+decisions in the same invocation.
+
+Node:
+tests/_review_w2bp2fu2r2/test_adversarial.py::test_trained_readback_rejects_two_conflicting_decisions[mcp]
+The python variant also fails (2 nodes).
+
+Failure: test_adversarial.py:108, assert no review_invoked:
+AssertionError: ('conflicting trained decisions were linked',
+ {'mode': 'fast', 'reason': 'measured_cost', 'router': 'trained', ...})
+
+Cause: src/g6/harness/trained_route.py:192-195.
+_recorded counts only the acknowledged event id or its session/sequence.
+The second event has its own legitimate sequence, so is invisible to this
+check. Both durable, schema-valid mode_selected events have identical session,
+invocation, competence and policy bindings, with opposite modes. G6 still
+claims trained/fast and writes review_invoked. The cold-path repair did not
+extend ambiguity detection to this read-back path.
+
+929b2465: FAIL, both. 41249369: FAIL, both. Inherited; must-close, not a limit.
+
+F3 [P2, must-close] A stop during route collection leaves a route that can be
+published by the next review with a different actual allowance.
+
+Node (representative MCP case):
+tests/_review_w2bp2fu2r2/test_adversarial.py::test_lazy_import_stop_escapes[take-cancel-mcp]
+Also fails for python, KeyboardInterrupt and GeneratorExit (6 nodes).
+
+Failure: test_adversarial.py:166:
+AssertionError: ('stopped review leaked its fast route into a later slow reply',
+ {'mode': 'fast', 'reason': 'invalid', 'router': 'cold_rule'})
+The subsequent scope's mode and ceilings are slow/SLOW_REVIEW.
+
+Cause: src/g6/harness/session_frame.py:387-405, especially line 400;
+src/g6/harness/trained_route.py:373-376.
+The pending route is cleared only when taken() is reached. A BaseException at
+the import immediately preceding taken() escapes without clearing it. If the
+next review's control_data import raises ImportError, _control never reaches
+select's reset, but the later taken() consumes the stopped review's route.
+The next MCP/Python reply therefore says fast while the actual allowance is
+slow. The original stop does re-raise, emits no reply/budget/invocation, and
+leaves only complete audit events: the defect is retained cross-call state.
+
+929b2465: FAIL, all 6. 41249369: FAIL, all 6. Inherited; must-close, not a limit.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Fabricated, earlier, delayed foreign-invocation and missing acknowledgements
+are rejected on both Python and MCP doors, mounted and unmounted, with readable
+and unreadable readers (32 independent acceptance nodes). Healthy unavailable
+cells get fresh, matching links without the ignored-ack warning (4 nodes,
+two calls each). Prior repair-2 tests for task/run/invocation/phase contradictions
+and two same-key fresh cold events pass. However F1 still links an unavailable
+cell despite two contradictory fresh mode events. That case gets no special
+ignored-ack warning because a mode_result was accepted.
+
+(b) The original same-competence cold duplicates, matching-plus-corrupt typed
+store, partial-write, rewrite and unreadable-store regressions pass. The answer
+to "always unknown" is no: F1 and F2 reproduce the remaining ambiguity paths.
+
+(c) Missing features record choice_reason=fallback. Absent task, run, invocation
+or phase keeps the documented cold route, omits the invocation link and warns,
+for ordinary/high/novel cells (24 independent nodes). Import failures at use in
+_control, select, cold_select and _judge open slow with no mode/invocation link
+(8 independent nodes). Historical reply replay passes in repair2c; the complete
+reply inventory file passes. F3 qualifies cross-call safety after a stop.
+
+(d) The lead's per-node home isolation changes no assertions. The repair-1 stub
+now preserves the write's actual task/run. The session-frame capture fixture
+supplies task/run from reader filters, so its positive result alone does not
+establish disk attribution. The separate unattributed tests still run and pass;
+the independent disk acceptance tests cover all four absent-attribution fields.
+The repair's duplicate tests change only mode; all retain the same competence
+link, missing F1. There is no trained duplicate counterpart, missing F2.
+
+(e) KeyboardInterrupt, CancelledError and GeneratorExit escape all four
+control_data import points on both doors (24 nodes); there is no reply, budget
+snapshot or invocation from those stopped calls. Existing new-cold-reader and
+writer stop regressions pass. F3 shows the final route-read stop leaves state
+that later causes reply/allowance disagreement.
+
+4. UNREPRODUCED SUSPICIONS
+
+None promoted or left outstanding. Coverage is finite; binding-dependent
+integration checks below remain unestablished in this sandbox.
+
+5. SANDBOX-STOPPED TESTS AND REGRESSION EVIDENCE
+
+No reviewer-written node was sandbox-stopped or timed out.
+
+Across 34 explicitly named prior-review/lane/reply-inventory/control files:
+1887 passed, 83 skipped, 4 deselected, 4 failed, 60 setup errors.
+This is not an all-green integration run and is not the lead's 94-file GREEN.
+
+Two failures are the user's stated pre-existing prerequisite-readback
+[raises-signal_calibration] and [raises-routing_policy] nodes in fu review 1;
+they are not findings here.
+
+Two diagnostics expose WinError 5 in the production temporary git-directory
+setup/cleanup, then RepoRefused:
+- tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+- tests/_review_w2bp2fu2/test_sandbox.py::test_bind_setup_diagnostic
+
+26 nodes in tests/_review_w2bp2r1/test_consumer.py stop at fixture line 82
+(no workflow record could be bound); 34 bound-fixture nodes in
+tests/harness/test_session_frame.py stop at line 271 (real workflow binding
+failed). The diagnostic failures expose the hidden temporary-directory ACL
+problem. Their exact node lists are retained in regression-prior.txt and
+regression-lane.txt. They are not production findings. Original tests remain.
+
+The 83 skips include fixtures requiring prohibited git commits and platform
+link cases. No commit was made, even in a snapshot. No network, model call,
+codex program or claude program was used. The four explicitly stated limit
+nodes were deselected, not reported.
+
+REPRODUCTION
+
+From the checkout root:
+python tests/_review_w2bp2fu2r2/run_review.py af4c2b6c tests/_review_w2bp2fu2r2/test_acceptance.py tests/_review_w2bp2fu2r2/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu2r2/run_review.py 929b2465 tests/_review_w2bp2fu2r2/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu2r2/run_review.py 41249369 tests/_review_w2bp2fu2r2/test_adversarial.py -q --tb=short
+
+Sanitised outputs: head-own.txt, base-own.txt, initial-own.txt,
+regression-prior.txt, regression-lane.txt, regression-inventory-control.txt.
+
+Generated snapshots, archives, runtime folders and intermediate logs remain:
+automatic approval review rejected recursive cleanup as "blocked by policy".
+This stopped cleanup only, not any reviewer-written test.

@@ -256,7 +256,9 @@ def test_no_blockless_component_is_ever_a_candidate() -> None:
     from g6.core.registry import get_registry
     registry = get_registry()
     dropped = {name for name in registry.names() if registry.get_class(name) is None}
-    assert {"navigator", "debate", "workforce"} <= dropped
+    # LEAD NOTE 2026-12-09 (expose inert, owner direction): debate now has a block (research-labelled), so it is
+    # runnable and no longer among the blockless components; navigator and workforce still are.
+    assert {"navigator", "workforce"} <= dropped
     for task in ("a plan that fails halfway through", "taking one model's first answer unchallenged",
                  "a fix made for a failure nobody reproduced", "navigator debate workforce reasoning solver"):
         for candidate in selector.select(task, limit=8)["candidates"]:
@@ -478,7 +480,7 @@ def test_a_considering_within_the_bounds_is_still_read() -> None:
     assert reply["ok"] is True and reply["considering"][-1]["validated"] is True
 
 
-@pytest.mark.parametrize("bad", [{"phase": "later"}, {"rerank": "model"}, {"task": "  "}])
+@pytest.mark.parametrize("bad", [{"phase": "later"}, {"rerank": "unsupported"}, {"rerank": 1}, {"task": "  "}])
 def test_an_input_outside_its_values_is_refused(bad: dict) -> None:
     arguments = {"task": "review my patch", **bad}
     reply = selector.select(**arguments)

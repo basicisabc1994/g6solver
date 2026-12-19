@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 from g6.coding_agent_gate.detectors import NEW_TEST_MARKER, acknowledges_unverified, overclaims, risk_hits, scan_diff, shortcut_hits
 from g6.coding_agent_gate.evidence import Evidence, VerifierResult, is_placeholder
 from g6.core.reliability_envelope import envelope_fields, warning_card
+from g6.core.states import state_of
 
 VERDICT_RANK: dict[str, dict[str, int]] = {
     "preflight": {"proceed_with_caution": 0, "needs_evidence": 1, "needs_review": 2, "block": 3},
@@ -115,7 +116,7 @@ def strictest(op: str, findings: Iterable[Finding]) -> str:
 
 def surface_state(verdict: str) -> str:
     """Verdict -> completion state, down-only: ``qualified-draft`` or ``blocked-escalated``, never ``verified``."""
-    return "qualified-draft" if str(verdict or "").strip().lower() in _DRAFT_VERDICTS else "blocked-escalated"
+    return state_of("qualified-draft" if verdict in _DRAFT_VERDICTS else "blocked-escalated")
 
 
 @scoped

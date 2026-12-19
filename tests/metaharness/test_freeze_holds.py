@@ -4,6 +4,8 @@ it developed anything are the digests on disk as the adoption is written, checke
 the record carries them. Each proposer reads a view of its own. FakeLLM is the only model anywhere here."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import importlib.util
 import json
 import os
@@ -227,6 +229,7 @@ def test_a_frozen_change_at_any_moment_of_a_cycle_is_refused_recorded_and_refuse
     done = _during(phase, declaration, monkeypatch)
     got = loop.tick()
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert done == [phase] and loop.mh.adoption_rows() == []
     assert got["warning_card"]["code"] == FROZEN_CHANGED and "during this cycle" in got["message"]
     row = loop.log.cycles()[-1]
@@ -236,6 +239,8 @@ def test_a_frozen_change_at_any_moment_of_a_cycle_is_refused_recorded_and_refuse
     restarted = ShadowLoop(loop.domain, loop.root, LEAN, proposer=domains.proposes({"prompt": domains.WORKING}),
                            now=lambda: NOW, clock=domains.Clock(), domain_file=declaration)
     assert restarted.tick()["warning_card"]["code"] == FROZEN_CHANGED and restarted.mh.adoption_rows() == []
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_case_pool_changed_during_development_is_refused_too(tmp_path, monkeypatch):
@@ -838,7 +843,10 @@ def test_any_failure_to_read_under_a_root_makes_the_reading_unreadable_never_a_d
         for close in closing:
             close()
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert loop_module._pinned([root])                        # readable again, it pins as any root does
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_reading_that_cannot_be_made_refuses_enrolment_and_every_tick_while_it_stands(tmp_path, monkeypatch):
@@ -860,7 +868,10 @@ def test_a_reading_that_cannot_be_made_refuses_enrolment_and_every_tick_while_it
     assert "could not be read" in loop._still_frozen()["message"]     # the adoption's own last check refuses it too
     loop._frozen_seen = None
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert loop.tick()["outcome"] == "adopted"               # once it reads as enrolled, the loop goes on
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_the_freeze_takes_no_empty_digest_for_a_file_it_cannot_read(tmp_path):

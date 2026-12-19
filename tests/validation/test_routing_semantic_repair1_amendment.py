@@ -12,7 +12,9 @@ def test_repair1_rebinds_only_select_and_retains_every_task_and_bar():
     assert record['pins'] == rebind['previous_pins']
     latest = freeze.read(HERE / 'amendments/2026-12-05/routing_every_route_rebind.json')
     assert rebind['pins'] == latest['previous_pins']
-    assert latest['pins'] == freeze.read(run.PINS)
+    newest = freeze.read(HERE / 'amendments/2026-12-06/routing_050_integration_rebind.json')
+    assert latest['pins'] == newest['previous_pins']
+    assert newest['pins'] == freeze.read(run.PINS)
     assert record['pins']['bars_digest'] == previous['pins']['bars_digest']
     before = freeze.read(HERE / record['retired']['tasks.json'])
     assert before['digest'] == freeze.digest(before['retired']) == previous['pins']['tasks_digest']
@@ -21,6 +23,6 @@ def test_repair1_rebinds_only_select_and_retains_every_task_and_bar():
     assert freeze.digest(after) == record['pins']['tasks_digest']
     assert set(record['routes']) == {'select'}
     assert record['routes']['select'] == {'before': before['retired']['routes']['select'],
-                                          'after': run.route_digests()['select']}
+                                          'after': newest['routes']['select']['before']}
     assert after == {**before['retired'], 'routes': {**before['retired']['routes'],
                                                     'select': record['routes']['select']['after']}}

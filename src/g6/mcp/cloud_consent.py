@@ -21,7 +21,26 @@ from g6.mcp.consent import request_consent
 
 _PROVIDER = policy.PROVIDER_ID
 _PUBLIC = object()
+_MIDDLEWARE_FAILURE = object()
 _INSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_tool_body', default=False)
+
+
+class MiddlewareFailure(Exception):
+    """A middleware failure; the exception type alone grants no consent exemption."""
+
+
+def _consent_failure() -> MiddlewareFailure:
+    """Mint an own-consent failure without retaining the underlying diagnostic."""
+    failure = MiddlewareFailure("consent middleware failed")
+    failure._g6_consent_failure = _MIDDLEWARE_FAILURE
+    return failure
+
+
+def _is_consent_failure(error: Exception) -> bool:
+    """Recognize the marker minted only at ConsentEgress's own failure boundary."""
+    return isinstance(error, MiddlewareFailure) and getattr(error, '_g6_consent_failure', None) is _MIDDLEWARE_FAILURE
+
+
 #: What to record once this call's reply reaches the client (``g6.mcp.repair.observed``), kept by the call's middleware.
 _DELIVERY: contextvars.ContextVar[list | None] = contextvars.ContextVar('g6_reply_delivery', default=None)
 
@@ -154,6 +173,8 @@ def input_refusal(tool: str, fields, *, arguments=None, session=None, records=No
     from g6.mcp.repair import observe, observed
 
     reply = blocked_reply('[G6_E_INPUT_VALIDATION] Undeclared tool argument; use only the declared arguments.')
+    reply['code'] = 'G6_E_INPUT_VALIDATION'
+    reply['missing'] = sorted(fields)
     if records is None:
         reply = observe(tool, arguments, reply, session)
     else:
@@ -413,6 +434,25 @@ def install(server) -> None:
 
     class ConsentEgress(Middleware):
         async def on_call_tool(self, context, call_next):
+            downstream_failed = False
+
+            async def downstream(context):
+                nonlocal downstream_failed
+                try:
+                    return await call_next(context)
+                except BaseException:
+                    downstream_failed = True
+                    raise
+
+            try:
+                return await self._call_tool(context, downstream)
+            except Exception:
+                if downstream_failed:
+                    raise
+                # Do not retain client details, exception text or attached data.
+                raise _consent_failure() from None
+
+        async def _call_tool(self, context, call_next):
             from g6.mcp.consent_transport import call_body, install as install_transport, prepare
             from g6.mcp.repair import Record
             ctx = context.fastmcp_context

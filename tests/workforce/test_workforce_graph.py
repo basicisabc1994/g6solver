@@ -12,6 +12,8 @@ complete unit is never claimed again; another owner sees nothing. Offline, temp 
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -351,9 +353,12 @@ def test_materialization_survives_a_crash_before_the_mission_turns_active(rig, m
     with pytest.raises(RuntimeError):
         rig.ga.materialize(rig.mid, actor="code")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     rig.ga.materialize(rig.mid, actor="code")
     assert len(_rows(rig)) == 4 and rig.a.get(rig.mid)["status"] == "active"
     assert len(rig.a.events(rig.mid, kind="unit.materialized")) == 1
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_tracker_that_disagrees_with_the_plan_blocks_materialization(rig):
@@ -466,12 +471,15 @@ def test_an_expired_materialization_lease_is_taken_over(rig, monkeypatch):
         wg.WorkGraph(rig.a, rig.units, tracker=_Crash(rig.units, "create_task", 2, "before")).materialize(
             rig.mid, actor="code")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     with pytest.raises(ValueError, match="materializ"):
         rig.ga.materialize(rig.mid, actor="code")
     with rig.vstore.conn:
         rig.vstore.conn.execute("UPDATE missions SET lease_until='2000-01-01T00:00:00+00:00'")
     rig.ga.materialize(rig.mid, actor="code")
     assert rig.a.get(rig.mid)["status"] == "active" and len(_rows(rig)) == 4
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_plan_cannot_be_swapped_while_it_is_being_materialized(rig):

@@ -221,12 +221,113 @@ JSON, with the core canonicalization unchanged.
 - `previous_after_sha256` references the previous AFTER manifest's byte digest.
   `memory_removed.manifest_sha256` references the post-commit remaining store.
 
-W1's authenticated replay/contract validators are not present on this base. There
-is therefore no successful replay publication adapter or `knowledge_version`
-writer here; no digest or caller assertion is substituted for completed passing
-consistency receipts. Partial/failing attempts cannot enter the generic publisher
-or replace a selection head. Integrating the success path must validate every
-original receipt, judge, source and current protected scope, commit a proposed A0
-version through `failure_writer`, and only then emit `knowledge_version` with
-  the committed entry/previous/parent/version/scope digests and the replay
-  manifest's content id as `provenance_sha256`.
+## What a review keeps and reuses
+
+`g6.harness.review_memory` is the learning seam of a review that reuses checks (the Stop
+review). It calls no model. Every item it keeps is a proposal under custody: a retained
+check is rerun before it says anything, and its result has only the authority its own
+class has. A learned item never edits a check in place, and nothing here judges the work
+that produced it.
+
+- **Intake.** After a review's runs, each reproduced defect whose outcome row its own
+  receipts admit again becomes one `FailureRecord` (`FailureIntake.execution`), with the
+  row digest as its source event and the scope, original task, receipts and writer build
+  as custody. The same event again returns the first record; the same event with other
+  custody is refused. A rerun that reproduces a defect already taken in is a tally, not a
+  second record; a rerun that reproduces after its last run passed is a new record.
+  `failure_captured` is written after the durable intake or its failure, never before.
+- **Row custody.** A new outcome row carries additive provenance (`custody`): scope,
+  original task, writer build, source class, the symbols the check's own imports and
+  names bind (repository identity, module, qualified name, signature digest) and their
+  typed features. Old rows are never rewritten or given provenance they did not have.
+  A replay adds a row that names its parent row.
+- **Retrieval.** Order: exact symbol keys of this repository, then module overlap, then
+  structural overlap, then recency, then the row digest. A row of this repository comes
+  before a carried one of the same class. At most five checks and ten base and patch
+  attempts per review. Missing guarded symbols or modules never make a retained check
+  stale: it still reruns, its result counts as any rerun does, and its activity names
+  the absent symbols. A check is stale, with no outcome claimed, when its original
+  repository test file is gone, its retained bytes or placement no longer apply,
+  or both trees fail collection in repository-owned code, with import ownership
+  established from structured exception types and ImportError/ModuleNotFoundError name and path attributes,
+  never printed exception messages, traceback import text or a custody-marker phrase. Explicitly chained wrappers
+  preserve the original import; otherwise the raised import decides, excluding handled optional-import context.
+  Explicit wrapper causes and ExceptionGroup
+  members are walked structurally, retaining each import's first-raise snapshot, never a wrapper's later attributes.
+  Ownership uses the resolved module origin or the complete dotted name using
+  each collecting child's complete import path and loaded package origins captured at the import
+  failure, with custody bound to the parent's per-run nonce and parent-observed launched pid, matching either
+  the collecting child's pid or its parent pid, with the same pid/parent-pid pair in receipt and capture; missing,
+  changed, mismatched or unbound import
+  evidence or a root without a module name gives insufficient evidence with stable reason `check_error`,
+  never stale. Several distinct import roots of mixed ownership fail closed with that same reason.
+  A named missing third-party import gives
+  insufficient evidence with reason `environment`. A missing dependency the other tree successfully loaded
+  from its own repository is a counterexample when deleted or renamed by the patch (the parent computes the
+  path delta from the diff), during collection or lazily in the test body; package __init__ files and namespace
+  submodules are included. Restoring it is not refuted. An untouched owned import keeps its existing behavior.
+  A standalone report comparison uses the captured absence of module-file candidates and the other tree's
+  successful owned load, checking pre-run source inventories when supplied. It cannot establish a Git path delta
+  independently of its caller. Body-time environment failures retain a valid body report and the same
+  classification and reason as collection-time failures. Custody is conveyed structurally, never in failure text.
+  A proposed check replays
+  its stored bytes in an execution copy. A row with missing or nontext source is
+  not admitted and is skipped with a named reason. A reproduction with no overlap
+  still runs, last, inside the same limit of five: ranking orders the reruns and
+  drops no regression check.
+- **Scope.** A home's scope is an opaque identity made once from random bytes. A new home
+  has none and starts with no history. An earlier repository's rows are read only through
+  `outcome_history.ScopeManifest`, a Python-only argument the trusted bootstrap builds:
+  each row is admitted against its own repository identity and receipts, inside the
+  manifest's scope, while its chain still ends at the recorded head. No tool, hook or
+  model field supplies a manifest.
+- **Consolidation.** Once per five review invocations of a home, within 100 rows, 10
+  replay receipts and 30 seconds, `review_memory.consolidate` groups a repository's rows by
+  check bytes, judge descriptor, source class and scope and calls
+  `acceptance_gate.publish_replay_selection`. That adapter publishes a
+  `replay_selection` entry, `proposed` at A0, through `failure_writer`, only when every
+  named row authenticates again and its check has a stored intake record in this scope, and only then is
+  `knowledge_version` written with the entry, previous entry, parents, version, scope and
+  the replay manifest's content id as `provenance_sha256`. A version names its parent
+  entry and parent manifest; nothing is overwritten. A method whose newest replay did not
+  complete is held and its head stays. Two expectations for one test stay separate
+  proposals. Consolidation runs no check: its evidence is the receipts of replays that
+  reviews already ran.
+- **Tallies.** `competence_tally` counts executed cases by the W2 feature cell, with
+  source `execution`.
+- **Routing policy.** `review_memory.routing_policy()` returns the frozen fast or slow
+  policy only when this release freezes its identities and the calibration artifact
+  beside it admits them (`signal_admission`). No release has frozen one, so it returns
+  nothing and each review records `routing_policy` as `untrained`.
+  `G6_LEARNED_ROUTER=off` stops policy use; `G6_LEARNING=off`, or a session frame that does
+  not allow learning, stops intake, retrieval, consolidation and every write above.
+
+Stated limits:
+
+- Code executing inside the collecting child (including repository code, conftest,
+  test modules and executable .pth files) can read the nonce, pid and parent pid and write an
+  imitation complete import capture carrying all three. G6 does not detect that
+  same-process forgery (the 11-24 same-process-imitation limit).
+- A count of reproduced defects is a proxy. It is not a count of real defects, and a
+  passing rerun is not evidence that the code is correct.
+- Execution tallies are not calibration. They feed no competence registry and no
+  confidence value.
+- The routing policy is untrained until a tuning artifact is admitted through the
+  improvement gate between rounds. `core.selector.fit_mode_policy` only proposes one, from
+  trials an independent evaluator admits for both current modes on at least 30
+  distinct paired cases, matching acceptance's `EvidencePolicy.min_cases` floor.
+  A pair shares context, cohort, case, split and frozen oracle; repeats count once
+  per cohort and case. Admission precedes pairing. Unpaired trials affect neither
+  ranking nor the trial count or dataset digest. Below that floor it returns `None`.
+- Structural overlap compares typed syntax features. It is not semantic equivalence and
+  claims none between renamed APIs.
+- Reuse across repositories needs a custodian manifest and the same module paths, and may
+  be rare.
+- "Gets better with use", "prevents the class of defect" and "gets cheaper" are
+  hypotheses. No run here has measured them.
+- Row custody is additive provenance: the receipts authenticate a row's outcome, and the
+  chain digest covers its custody, but no receipt binds the custody fields themselves.
+- The identity of the arm D, L and sentinel-copy homes (question F12) is not decided;
+  nothing here detects or names an arm.
+- Not wired here: intake of G6 refusals and crashes from a review's stages, and a
+  per-task before and after memory manifest. Consolidation writes its own pair.

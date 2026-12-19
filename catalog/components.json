@@ -107,7 +107,7 @@
     ],
     "requires": [],
     "sensitive_ops": [],
-    "vetting": "reviewed"
+    "vetting": "built, awaiting review"
   },
   {
     "name": "adapt_bayesian",
@@ -131,7 +131,7 @@
     "sensitive_ops": [
       "sample_pymc"
     ],
-    "vetting": "reviewed"
+    "vetting": "built, awaiting review"
   },
   {
     "name": "adapt_blender",
@@ -405,7 +405,7 @@
     ],
     "requires": [],
     "sensitive_ops": [],
-    "vetting": "reviewed"
+    "vetting": "built, awaiting review"
   },
   {
     "name": "adapt_pytorch",
@@ -470,7 +470,7 @@
     ],
     "requires": [],
     "sensitive_ops": [],
-    "vetting": "reviewed"
+    "vetting": "built, awaiting review"
   },
   {
     "name": "adapt_synth",
@@ -733,16 +733,20 @@
       "estimate",
       "fuse",
       "list_kernels",
-      "run_kernel"
+      "run_kernel",
+      "autonomous_step"
     ],
     "requires": [
       "coding_agent_gate",
       "complexity",
+      "context",
       "harness",
       "operator",
       "workforce"
     ],
-    "sensitive_ops": [],
+    "sensitive_ops": [
+      "autonomous_step"
+    ],
     "vetting": null
   },
   {
@@ -1311,10 +1315,14 @@
   {
     "name": "debate",
     "summary": "g6.debate \u2014 role-named agents answer a question in turn through one model, with two readings of how far they agree.",
-    "maturity": "beta",
-    "maturity_reason": "",
-    "surface": "python",
-    "ops": [],
+    "maturity": "experimental",
+    "maturity_reason": "research: no benefit has been measured. Nothing measures whether a debate answers better than one call, or than self-consistency at the same number of calls (audit 029, DBT-012)",
+    "surface": "python + cli + mcp",
+    "ops": [
+      "run_debate",
+      "overlap_agreement",
+      "judge_agreement"
+    ],
     "requires": [],
     "sensitive_ops": [],
     "vetting": null
@@ -1406,7 +1414,7 @@
       "guards"
     ],
     "sensitive_ops": [],
-    "vetting": "reviewed"
+    "vetting": "built, awaiting review"
   },
   {
     "name": "epistemic_integrity",
@@ -1485,7 +1493,8 @@
       "reason",
       "query",
       "explain",
-      "check"
+      "check",
+      "cost"
     ],
     "requires": [],
     "sensitive_ops": [],
@@ -1671,7 +1680,9 @@
       "prove",
       "sketch"
     ],
-    "requires": [],
+    "requires": [
+      "completion_certificate"
+    ],
     "sensitive_ops": [
       "check_proof",
       "lean_version",
@@ -1759,6 +1770,7 @@
       "invariants",
       "learning",
       "llm_router",
+      "mcp",
       "navigator",
       "operator",
       "reasoning",
@@ -1893,7 +1905,8 @@
     "surface": "python + cli + mcp",
     "ops": [
       "identify_constraint",
-      "plan"
+      "plan",
+      "cycle"
     ],
     "requires": [
       "action_gating",
@@ -1957,10 +1970,18 @@
   {
     "name": "solver",
     "summary": "g6.solver \u2014 run a goal through a fixed 15-step table of step functions you supply.",
-    "maturity": "beta",
-    "maturity_reason": "",
-    "surface": "python",
-    "ops": [],
+    "maturity": "experimental",
+    "maturity_reason": "research: whether a 15-step run beats one direct model call is not established (audit 028, SV-008); every step returning a value is not a check",
+    "surface": "python + cli + mcp",
+    "ops": [
+      "steps",
+      "classify_task",
+      "profile_for",
+      "plan_run",
+      "evaluate_constraints",
+      "red_flags",
+      "solve"
+    ],
     "requires": [],
     "sensitive_ops": [],
     "vetting": null

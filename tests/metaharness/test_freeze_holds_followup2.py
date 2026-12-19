@@ -16,6 +16,8 @@ lands inside any write a tick makes on its way out still leaves the safety stop 
 nothing here starts a runner or a process."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import hashlib
 import importlib.util
@@ -447,8 +449,11 @@ def test_a_folder_swapped_for_a_junction_after_the_loops_own_ask_is_never_gone_i
             assert found is Unreadable or found[1] or found[0] == [root / "sub"], found
     finally:
         monkeypatch.undo()
+        restore_host_guard(monkeypatch)
         if done:
             os.rmdir(root / "sub")                    # the junction itself, never what it points at
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # Finding 2: a pass holds nothing of an earlier tick -----------------------------------------------------------------------

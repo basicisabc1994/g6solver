@@ -46,25 +46,30 @@ runs one of G6's 22 fixed algorithm kernels on your data, each checking its own 
 - `list_kernels`: G6's 22 fixed kernels, all run through one entry point.
 - `run_kernel`: the kernel `algorithm_id` on `parameters` (at most 16, plain data, named by the kernel's signature):
   its output, witness, complexity, limitations and `verification`, how that one answer was checked.
+- `autonomous_step` (sensitive): your `candidate` (`source`, `algorithm_id`) for `target_path` in `repo`, run on
+  the frozen `tests` with the mission's intent (`files`, `package`, `requirements`, `obligations`,
+  `environment_digest`), problem (`representations`, `target`), `device`, `mode` and `max_attempts`: a pass, a
+  counterexample with `next_repair`, or a refusal, with `stop`. You write the code; G6 never does.
 
 ## Python API
 
-The design mission, Python only and inert in this release: it stops before any test runs until an engineer is wired
-in (the Claude Code and Codex engineers come with the mission over MCP).
+The design mission. Over MCP its engineer is the calling agent (`autonomous_step`); from Python, any producer.
 
 - `autonomous.run_agent`: one bounded propose, test and repair loop over one file; nothing runs without a person's
   approval in the operator's queue bound to the mission's fingerprint, and every decision goes to a hash-chained
   ledger under the G6 home.
 - `autonomous.DesignMission`: the frozen intent, scope, tests and limits; its `fingerprint` is what an approval binds.
-- `autonomous.NoEngineer`: the engineer this release ships, which refuses (`G6_E_ALGO_NO_ENGINEER`).
+- `autonomous.NoEngineer`: an engineer with no producer behind it, which refuses (`G6_E_ALGO_NO_ENGINEER`).
+- `step.run`: one step with the caller's candidate (`step.CallerProposal`), approved by the person's allowance of
+  the op (`step.Allowance`); the ladder spans calls through the mission's ledger.
 - `autonomous.RepoTestsRunner`: every run asks for an operating-system boundary; the baseline is receipted, a
   candidate runs as a mutant and never is.
 
 ## Alone and composed
 
 Alone over MCP: `g6_invoke("algorithm_design", "search", '{"representations": ["sequence"], "target":
-"membership"}')`. No op is sensitive: nothing is written, nothing reaches the network, and the only code that runs is
-G6's own kernels on plain data. From Python: `from g6.algorithm_design import DesignProblem, search_algorithms, fuse`
+"membership"}')`. Only `autonomous_step` is sensitive: it runs a repository's tests on your candidate, so the person
+allows it in `G6_MCP_SENSITIVE`. Every other op writes nothing and runs only G6's kernels on plain data. From Python: `from g6.algorithm_design import DesignProblem, search_algorithms, fuse`
 and `from g6.algorithm_design.invocation import invoke`.
 
 How it is guarded:
@@ -79,6 +84,8 @@ How it is guarded:
 - Every candidate has `status: "candidate_only"`; `fuse` returns `approval: false` and
   `ready_for_unrestricted_action: false`, and lists `candidate_not_independently_verified` among its unknowns.
 - The ontology is read as metadata (`implementation_status: "metadata_only"`), never as code to run.
+- `autonomous_step` runs every test confined, with the network off, and is refused where no boundary can confine it
+  (`G6_E_ISOLATION_UNAVAILABLE`); the candidate runs on a copy and is never installed. A pass is `qualified-draft`.
 - Requirements and obligations you send to `fuse` come back under `evidence[0]` with `declared_by: "caller"`; they
   decide which obligations the check plan names and never raise the state.
 
@@ -104,6 +111,9 @@ Composed:
 - A refusal is `blocked-escalated` with `G6_E_ALGO_INPUT_INVALID`, `G6_E_ALGO_UNKNOWN_CANDIDATE`,
   `G6_E_ALGO_KERNEL_REFUSED` (no such kernel, input past its bound, or its own check refused its answer) or
   `G6_E_INPUT_VALIDATION`.
+- `autonomous_step`: `G6_E_ALGO_CANDIDATE_PASSED` (`qualified-draft`), `G6_E_ALGO_COUNTEREXAMPLE` (fix what
+  `next_repair` names, then send a new candidate while `stop.state` is `continue`), `G6_E_ALGO_CANDIDATE_REPEATED`,
+  `G6_E_ALGO_REPAIR_LIMIT`, or the mission's own `G6_E_ALGO_*` refusal.
 
 ## Blind spots
 

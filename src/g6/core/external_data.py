@@ -453,7 +453,13 @@ class ComponentRegistryIngress:
 def component_failure_reply(message, *, request_id=""):
     """Keep the raw diagnostic in data; envelope errors and cards are guidance."""
     from g6.core.door import blocked_reply
+    from g6.core.outbound_privacy import component_diagnostic_text, outbound_text
+    from g6.core.refusals import leading_code
     text = exception_text(message)
+    # G6's shared reader uses the envelope checker's own code rule. Keep only
+    # a bracketed door prefix; token masking belongs to its diagnostic suffix.
+    end = text.find(']') + 1 if text.startswith('[') and leading_code(text) else 0
+    text = text[:end] + component_diagnostic_text(text[end:]) if end else outbound_text(text)
     reply = blocked_reply(text, request_id=request_id)
     reply["detail"] = external_value(text)
     return reply_for_agent(reply)

@@ -246,5 +246,6 @@ def test_no_consent_surface_asks_a_terminal_for_an_answer():
     found = [call for folder in ("mcp", "metaharness", "cli") for path in sorted((source / folder).rglob("*.py"))
              for call in _calls(path)]
     assert found == []
+    # Status-line installation adds a second guarded setup question; neither asks for sharing consent.
     setup = (source / "cli" / "setup.py").read_text(encoding="utf-8")   # the probe only ever stops a question
-    assert setup.count("_terminal()") == 2 and "if ask is input and not _terminal():" in setup
+    assert setup.count("_terminal()") == 3 and "if ask is input and not _terminal():" in setup

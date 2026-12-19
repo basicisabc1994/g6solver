@@ -26,17 +26,19 @@ from g6.core.decoder_limits import json_value as _decode_json
 import json
 import secrets
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from g6.core import cloud_consent
 from g6.core.storage import state_path
 from g6._context_engine._envelope import BackendState, Denied
-from g6._context_engine._scope import Access, Binding, ScopeDenied, bound
+from g6._context_engine._scope import Access, Binding, ScopeDenied, bound, consent_scope
 from g6.knowledge._types import instant, now, sha256_hex
 
 SOURCE_UNKNOWN = "G6_E_KNOWLEDGE_SOURCE"
@@ -210,6 +212,7 @@ class ProjectStore:
         self.binding = bound(binding)
         self.folder = state_path("knowledge", "projects", binding.project)
         self.path = self.folder / "registry.db"
+        self._transaction: ContextVar[sqlite3.Connection | None] = ContextVar("context_engine_transaction", default=None)
 
     # -- the file -----------------------------------------------------------------------------------------------------
 
@@ -233,6 +236,10 @@ class ProjectStore:
 
     @contextmanager
     def _writing(self) -> Iterator[sqlite3.Connection]:
+        current = self._transaction.get()
+        if current is not None:
+            yield current
+            return
         self.folder.mkdir(parents=True, exist_ok=True)
         conn = self._connect()
         try:
@@ -251,6 +258,18 @@ class ProjectStore:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def _checked(self, check: Callable[[], None], *, sharing: bool = False) -> Iterator[None]:
+        """Check under the write lock; nested writes share it until commit. Sharing uses its own ledger lock too."""
+        with cloud_consent._locked() if sharing else nullcontext():
+            with self._writing() as conn:
+                token = self._transaction.set(conn)
+                try:
+                    check()
+                    yield
+                finally:
+                    self._transaction.reset(token)
 
     @staticmethod
     def _has(conn: sqlite3.Connection | None, table: str = "registrations") -> bool:
@@ -392,14 +411,15 @@ class ProjectStore:
                                  [(generation, pid, m.registration_id, m.uri, start, end, n)
                                   for n, (pid, (start, end)) in enumerate(zip(m.passage_ids, m.spans, strict=True))])
 
-    def publish(self, generation: int, receipts: Mapping[str, dict], *, after: int | None = None) -> Generation:
+    def publish(self, generation: int, receipts: Mapping[str, dict], *, after: int | None = None,
+                check: Callable[[], None] = lambda: None, sharing: bool = False) -> Generation:
         """Make ``generation`` the one readers use, in one transaction; :class:`Refused` (and nothing changed)
         unless every required backend's receipt says it read back exactly the passages the membership lists.
         ``after`` is the published generation the new one was prepared from (0: none): when another publication
         happened since it was read, this one is refused in the same transaction, so nothing is published over a
         generation its membership was not built from. Members of a registration that is no longer kept are refused
         too."""
-        with self._writing() as conn:
+        with self._checked(check, sharing=sharing), self._writing() as conn:
             row = conn.execute("SELECT * FROM generations WHERE number = ?", (generation,)).fetchone()
             if row is None or row["state"] != "staging":
                 raise Refused(NOT_PUBLISHED, "only a staging generation can be published")
@@ -645,13 +665,16 @@ class ProjectStore:
             row = conn.execute("SELECT body FROM snapshots WHERE id = ?", (ident,)).fetchone()
             return row["body"] if row is not None else None
 
-    def put_graph(self, generation: int, nodes: Sequence[str], edges: Sequence[tuple[str, str, str, str, str]]) -> None:
+    def put_graph(self, generation: int, nodes: Sequence[str], edges: Sequence[tuple[str, str, str, str, str]], *,
+                  check: Callable[[], None] = lambda: None, dependents: Sequence[Dependent] = ()) -> None:
         """Replace the graph kept for ``generation``: derived records, rebuilt from the files at any time."""
-        with self._writing() as conn:
+        with self._checked(check), self._writing() as conn:
             conn.execute("DELETE FROM nodes WHERE generation = ?", (generation,))
             conn.execute("DELETE FROM edges WHERE generation = ?", (generation,))
             conn.executemany("INSERT INTO nodes VALUES (?, ?)", [(generation, body) for body in nodes])
             conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", [(generation, *row) for row in edges])
+            for dependent in dependents:
+                self.depend(dependent)
 
     def graph(self, generation: int) -> tuple[list[str] | None, list[str]]:
         """The nodes and edges kept for ``generation``; ``(None, [])`` when no graph was built for it."""
@@ -909,6 +932,9 @@ class ProjectStore:
                     why = "changed"
                 if why:
                     denied.append(Denied(passage_id=pid, registration_id=registration["id"], why=why))
+                elif not access.local and not cloud_consent.is_granted(consent_scope(registration["id"]),
+                                                                      access.destination):
+                    denied.append(Denied(passage_id=pid, registration_id=registration["id"], why="unknown"))
                 else:
                     allowed.append(row["uri"])
             members = self._members(conn, current, uris=list(dict.fromkeys(allowed))) if allowed else []

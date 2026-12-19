@@ -154,7 +154,8 @@ class Stage:
         clock = [verification_search._clock()]
         monkeypatch.setattr(verification_search, "_clock", lambda: clock[0])
 
-        def run_check(change, placed, source, node, *, at_base, timeout_s):
+        # artefact/attribution_only: the review's bound bytes, which a diagnosis reading is attributed against
+        def run_check(change, placed, source, node, *, at_base, timeout_s, artefact=None, attribution_only=False):
             self.calls.append((node, at_base, timeout_s))
             clock[0] += advance
             spec = outcomes[source]["base" if at_base else "patch"]

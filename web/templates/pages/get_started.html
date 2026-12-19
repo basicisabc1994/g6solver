@@ -28,6 +28,12 @@ section is content/install.md.{% endcomment %}
 python -m venv --copies .venv
 source .venv/bin/activate          # PowerShell: .venv\Scripts\Activate.ps1
 pip install ".[all]"</code><button type="button" class="btn btn--small copy" data-copy="#cmd-install">Copy</button></div>
+                <p>Optional grounding passage extraction: <code>pip install ".[langextract]"</code>, separate from
+                <code>all</code>. The existing <code>g6_invoke</code> grounding call reports model readings beside
+                its lexical result; status stays unchanged. Missing library is reported and G6 can use its
+                <code>ctx_langextract</code> backend through the existing caller and consent rules.
+                Advisory reading requires a caller explicitly supplied by the host; ordinary MCP calls stay lexical.
+                Set <code>G6_GROUNDING_ENGINE=lexical</code> to turn advisory reading off.</p>
                 <p class="small">G6 gets an environment of its own, made with <code>--copies</code>: on Linux, G6
                 cannot yet tell its own Python from a project environment linked to the same one, and refuses to
                 review then.</p>

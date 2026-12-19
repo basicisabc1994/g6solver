@@ -18,3 +18,6 @@ tests/knowledge/labels/** text eol=lf
 
 # The frozen report readers are pinned by the sha256 of their bytes (tests/harness/test_report_consumer_parity.py).
 tests/harness/frozen_db65ca1/** text eol=lf
+
+# Roster references pin exact problem bytes; Windows checkouts must preserve their LF line endings.
+examples/roster/** text eol=lf

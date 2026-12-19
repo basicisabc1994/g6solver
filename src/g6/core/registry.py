@@ -29,7 +29,7 @@ import g6
 ENTRY_POINT_GROUP = "g6.components"
 # Sub-packages of g6 that are infrastructure, not components.
 _NOT_COMPONENTS = frozenset({"core", "harness", "mcp", "cli", "bundles", "research", "operator", "triage", "integrity",
-                             "skills"})
+                             "skills", "completion_certificate"})
 #: The extension families (DECISIONS #37). Each is a package under `g6` that declares `__g6_family__ = "<its name>"`.
 FAMILIES = frozenset({"media", "ml", "agents", "knowledge", "memory", "sources", "deploy", "workspace", "code",
                       "embodied", "cogarch", "provers", "domains", "jobs", "integrations"})

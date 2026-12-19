@@ -90,7 +90,7 @@ The [catalogue](components.md) is generated from the code, so it always matches 
 | Governed learning | `learning`, `self_training`, `distillation` |
 
 A component with an MCP block also has a command-line surface, and the [catalogue](components.md) says which ones do. The others
-are Python-only for now: `g6 describe` shows no ops for them, and `g6 invoke` answers `G6_E_NO_BLOCK`. `workforce` has
+are Python-only for now: `g6 describe` shows no callable operations for them, and `g6 invoke` answers `G6_E_NO_BLOCK`. `workforce` has
 no block but has MCP tools of its own, below.
 
 Outside the components: `g6.core.stop` (the stop switch), `g6.core.snapshots` (`g6 state`), `g6.integrity` (file
@@ -110,14 +110,14 @@ packages in the project's folder never replace G6's own, installs the `using-g6`
 `g6`, setup stops; remove it with `claude mcp remove --scope user g6` (or `codex mcp remove g6`) and run setup again.
 For another client, register `g6-mcp` and give it `G6_MCP_SENSITIVE=patch_review.review` in its environment.
 
-71 MCP tools: six discovery tools, `g6_help`, `g6_components`, `g6_find`, `g6_describe`, `g6_invoke` and `g6_compose`; `g6_select`, which proposes a few checked next calls for the agent's situation and reroutes after a refusal;
+72 MCP tools: six discovery tools, `g6_help`, `g6_components`, `g6_find`, `g6_describe`, `g6_invoke` and `g6_compose`; `g6_select`, which proposes a few checked next calls for the agent's situation and reroutes after a refusal;
 `g6_allowances` for both providers' quota windows and advisory pacing; `g6_review_patch`;
 `g6_review_until_clean`; `g6_agentic_run`, which runs a confined model substitute for a declared part after a declared limit or computation failure, or replaces a successful answer when the caller names a part. Remote admission records provider consent; local admission records local model; process callers record allowed in code; refusal records refused by the consent check. The model is named and the original answer kept beside it; `g6_premortem` and six `g6_mission_*` tools for a coding mission; `g6_confirm_behaviour`, one behaviour question for the person; six `g6_improve_*` tools for G6's self-improvement loop;
 thirteen `metaharness_*` tools for [tuning](#tune-g6-to-your-workflow); four sharing tools,
 `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants` and `g6_disclosures` ([cloud sharing consent](#cloud-sharing-consent));
 eleven `g6_knowledge_*` tools for the Context Engine, which searches the person's own folders on their machine;
-and five tools for [the workflow record](#the-workflow-record), `g6_workflow_export`, `g6_workflow_correct`,
-`g6_workflow_delete`, `g6_suggestion_decide` and `g6_feedback`.
+and six tools for [the workflow record](#the-workflow-record), `g6_workflow_export`, `g6_workflow_correct`,
+`g6_workflow_delete`, `g6_suggestion_decide`, `g6_feedback` and `g6_record`.
 `g6_learning_history` reads local check-result metadata and offers forgetting through the client's dialog.
 Twelve distillation routes record failures (`g6_failure_record`), manage training-only synthesis jobs
 (`g6_distill_start`, `g6_distill_job`), inspect the library and request decisions (`g6_library`,
@@ -275,6 +275,10 @@ on by default; the person turns it off with `G6_WORKFLOW_RECORD=off` where the s
 source, `workflow:<the repository's identifier>`, which a grant for the repository does not cover.
 
 - `g6_workflow_export(repo)` writes `inspection.json` for the person to open; the reply never repeats the file.
+- `g6_record(repo, days, write)` reads back what G6 recorded over the last `days` days (1 to 180): counts of observed
+  events, reproduced findings with the person's labels, and each event's id and SHA-256, the same ones the card at
+  "done" cites. With `write` true it first refreshes `RECORD.md` and `inspection.json`. Without the person's grant for
+  the workflow source the reply is withheld.
 - `g6_workflow_correct(repo)` applies the `corrections.json` the person wrote beside it; no argument carries a correction.
 - `g6_workflow_delete(repo, scope, task, run)` deletes a run, a task or the project's record after the person confirms in
   the client's dialog.

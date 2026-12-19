@@ -6,6 +6,9 @@ INPUT = "G6_E_SELF_MAINTENANCE_INPUT"
 CONSTRAINT = "G6_E_SELF_MAINTENANCE_CONSTRAINT"
 PLAN = "G6_E_SELF_MAINTENANCE_PLAN"
 LIVE_AGENT_OFF = "G6_E_SELF_MAINTENANCE_LIVE_AGENT_OFF"
+#: The controller's dry run (``cycle``): the next cycle planned, no engineer started; and a live cycle's refusal.
+CYCLE = "G6_E_SELF_MAINTENANCE_CYCLE"
+NEEDS_CONTAINER = "G6_E_SELF_MAINTENANCE_NEEDS_CONTAINER"
 
 
 class SelfMaintenanceRefused(Exception):
@@ -16,4 +19,4 @@ class SelfMaintenanceRefused(Exception):
         self.code, self.reason = code, reason
 
 
-__all__ = ["CONSTRAINT", "INPUT", "LIVE_AGENT_OFF", "PLAN", "SelfMaintenanceRefused"]
+__all__ = ["CONSTRAINT", "CYCLE", "INPUT", "LIVE_AGENT_OFF", "NEEDS_CONTAINER", "PLAN", "SelfMaintenanceRefused"]

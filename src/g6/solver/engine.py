@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from g6.core.door import held_copy
 from g6.solver.agentic_evidence import summarize_agentic_evidence
 from g6.solver.agentic_runtime import Decision, SolverPlanner
 from g6.solver.category_registry import CategoryRegistry
@@ -108,12 +109,9 @@ def _final_answer(steps: Sequence[StepResult], complexity: TaskComplexity, plann
         return candidates[index][1], candidates[index][0], decision
     if candidates:
         return candidates[0][1], candidates[0][0], None
-    best_step, best = None, ""
-    for n in priority:   # no answer key: the longest string a priority step returned
-        for value in outputs[n].values():
-            if isinstance(value, str) and len(value.strip()) > len(best):
-                best_step, best = n, value.strip()
-    return best, best_step, None
+    # Metadata (including completion labels) is not an answer. Only the
+    # documented answer keys above can supply one.
+    return "", None, None
 
 
 def solve(solver_input: SolverInput, runners: Mapping[str, StepRunner], *,
@@ -163,6 +161,9 @@ def solve(solver_input: SolverInput, runners: Mapping[str, StepRunner], *,
         status = "completed"
     answer, answer_step, answer_decision = _final_answer(steps, plan.complexity, planner, solver_input.goal,
                                                          constraints)
+    # Check the text the public doors will return, rather than a stronger
+    # state word that a door would subsequently rewrite without rechecking.
+    answer = held_copy(answer, "qualified-draft")
     decisions = [*plan.decisions, *([answer_decision] if answer_decision else [])]
     checks, satisfied = evaluate_constraints(solver_input.constraints, answer)
     if quality_checker is not None and answer:

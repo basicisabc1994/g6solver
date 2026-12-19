@@ -33,6 +33,11 @@ checked before it is reported, and a contradiction is blocked with both sides' d
 - `explain`: why an interval holds, as its derivation down to the facts, or why it stayed unknown.
 - `check`: the parse, interval, arity, safety and stratification report, and whether PyReason could cross-check the
   model, with nothing evaluated.
+- `cost`: each of `paths` priced, and the cheapest route from `start` to `goal`, over `costs` given per edge as a
+  number or `null`. An edge with no cost given, or `null`, is unknown, never zero: a total through it is `unknown`
+  with the lower bound its known edges give (`at_least`), and a `limit` is decided only where that bound already
+  exceeds it. `G6_E_GRAPH_REASONING_COST_UNKNOWN` names the edges; `G6_E_GRAPH_REASONING_COSTS_KNOWN` when every
+  total is known.
 
 ## Reading the result
 

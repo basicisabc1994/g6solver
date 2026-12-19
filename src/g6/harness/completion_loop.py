@@ -64,7 +64,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -77,15 +77,25 @@ from g6.core.llm import LLMCaller, LLMError, _start_model_call
 from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
+from g6.core.refusals import code_of
 from g6.core.storage import state_path
-from g6.harness import model_free_probes, patch_report, session_frame, verification_proposer
+from g6.harness import completion_records as records
+from g6.harness import completion_record, model_free_probes, patch_report, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
 from g6.harness.patch_review import _loaded_elsewhere, review_patch
 from g6.workforce import repo_tests
 from g6.workspace._coordination import Coordination
-from g6.workspace._envelope import WorkspaceRefused
+from g6.workspace._envelope import BUSY as WORKSPACE_BUSY
+from g6.workspace._envelope import WorkspaceRefused as _WorkspaceRefused
+
+
+class WorkspaceRefused(_WorkspaceRefused):
+    """Loop callers may supply a reason alone; native workspace refusals also pass through."""
+
+    def __init__(self, code: str, reason: str | None = None, **details):
+        super().__init__(WORKSPACE_BUSY if reason is None else code, code if reason is None else reason, **details)
 
 HARNESS = Path(__file__).with_name("data") / "completion_harness.json"
 #: The parts of the loop harness training can add to: never the sets, the scoring, the reply forms or the stop rule.
@@ -181,8 +191,14 @@ NO_TASK = ("G6's completion loop did not run: it could not tell what you asked f
 NOTHING_CHANGED = "G6's completion loop did not run: no Python changed against the base commit, so nothing was tested."
 ALREADY_READ = ("G6's completion loop did not run: the patch has not changed since a review of this session read it, so no "
                 "review was spent on it.")
-ALREADY_ENDED = ("G6's completion loop did not run: it has already ended for this task, and its report stands. Your next "
-                 "prompt starts a new loop.")
+ALREADY_ENDED = ("G6's completion loop did not run: it has already ended for this task. This is a repeat of its report. "
+                 "Use a new session to review another task.")
+#: The state key that names the patch (its digest) the loop's model-free review read while no operating-system boundary
+#: could confine tests. A later call that finds the boundary back for that same patch reviews it again, once
+#: (``_unconfined_again``). A state without it, 0.4.0's among them, answers as it did.
+UNCONFINED_READ = "reviewed_unconfined"
+CHANGED = ("The code has changed since this session's loop ended, so the report below is of an earlier patch and nothing in "
+           "this call tested the code as it stands. Name a new session to review it.")
 TOO_LONG = (f"the task and the patch are past the {MAX_PACK_CHARS:,} characters a review can read whole, so no reviewer was "
             "asked")
 #: A clean reply from a reviewer that was not sent every line of the task and the patch: no clean review. Under the 200
@@ -200,9 +216,13 @@ _TREE = re.compile(r"/opt/we/(?:hidden\d*_)?tree\.json")
 _PROBES = re.compile(r"/opt/we/(?:probes|hidden\d*)")
 #: Where ``verification_search`` places a check in its copy: left out of a case's name, as it says nothing of the case.
 _PLACE = re.compile(r"^.*?g6_check_[0-9a-f]{12}/")
+#: Eligible real failure types (``repo_tests._Counted.record``); assertion evidence also requires test origin.
+_ASSERTION_KINDS = ("AssertionError", "Failed")
 #: A scout's session: what it is asked, where it starts, the one folder it may write to, and its time.
 Host = Callable[[str, Path, Path, float], str]
 _SOURCE_STATE: contextvars.ContextVar[cloud.Capture | None] = contextvars.ContextVar('g6_completion_sources', default=None)
+_TASK_SNAPSHOT: contextvars.ContextVar[tuple[Path, dict] | None] = contextvars.ContextVar(
+    'g6_completion_task_snapshot', default=None)
 _STOP_INVESTIGATION: contextvars.ContextVar[dict | None] = contextvars.ContextVar('g6_stop_investigation', default=None)
 #: One step's consent latch (``_advance``): each refusal G6's own consent guard told of (``cloud.telling_refusals``),
 #: and the count of model requests the step made. A consent refusal is read from here, never from a reviewer's error
@@ -215,9 +235,9 @@ CONSENT_STATE_AFTER_SEND = "G6_E_CLOUD_CONSENT_STATE_AFTER_SEND"
 
 
 def _consent_code(error: BaseException) -> str:
-    """The consent code of a refusal G6's guard raised (its words lead with it), or ``""``."""
-    text = str(error)
-    return next((code for code in (cloud.REQUIRED, cloud.STATE_UNAVAILABLE) if text.startswith(code)), "")
+    """The consent code of a refusal G6's guard raised (declared, or leading its words), or ``""``."""
+    code = code_of(error)
+    return code if code in (cloud.REQUIRED, cloud.STATE_UNAVAILABLE) else ""
 
 
 def _consent_mark() -> int:
@@ -295,6 +315,8 @@ class ProbeRun:
     texts: dict[str, str]
     tail: str = ""
     boundary: str = ""     # what confined it, as the run says
+    kinds: dict[str, str] = field(default_factory=dict)   # each failed case's first failure kind (``failure_records``)
+    assertions: dict[str, bool] = field(default_factory=dict)   # all failed phases have typed test-origin evidence
 
     @property
     def ran(self) -> int:
@@ -445,8 +467,8 @@ class ToolSession(consent.ConsentClaude):
         with cloud.admission("anthropic:claude_code", refs, cloud.sha256(prompt)), cloud.request_sources(refs):
             program = self.locate()
             with host_models._folders() as (_, files):
-                (files / "no_mcp_servers.json").write_text(host_models.NO_SERVERS, encoding="utf-8")
-                (files / "g6_settings.json").write_text(json.dumps(SCOUT_SETTINGS), encoding="utf-8")
+                completion_record.replace_bytes(files / "no_mcp_servers.json", host_models.NO_SERVERS.encode("utf-8"))
+                completion_record.replace_bytes(files / "g6_settings.json", json.dumps(SCOUT_SETTINGS).encode("utf-8"))
                 argv = [program, "-p", "--output-format", "json", "--tools", SCOUT_TOOLS, "--permission-mode", "acceptEdits",
                         "--add-dir", host_models._plain(where), "--strict-mcp-config",
                         "--mcp-config", host_models._plain(files / "no_mcp_servers.json"),
@@ -540,7 +562,7 @@ def _read(change: repo_tests.Change, runs: Iterable[dict]) -> ProbeRun:
     finish, or tested code from outside its copy, leaves the set unusable."""
     code: int | None = 0
     origins = []
-    results, texts, tail, boundary = {}, {}, [], ""
+    results, texts, kinds, assertions, tail, boundary = {}, {}, {}, {}, [], ""
     for ran in runs:
         body, refs, _ = cloud.freeze_output(ran)
         origins.extend(refs or (cloud.UNKNOWN,))
@@ -568,12 +590,30 @@ def _read(change: repo_tests.Change, runs: Iterable[dict]) -> ProbeRun:
             tail.append(f"{verdict}: {repo_tests.NO_AUTHORITY[report.withheld[0]]}")
         full, refused = report.full, {report.full(n) for n in ran.get("os_errors", ())}
         for named, phases in report.phases.items():
-            results[_PLACE.sub("", named)] = "unknown" if named in refused else _outcome(phases)
+            key = _PLACE.sub("", named)
+            kinds.pop(key, None)
+            assertions.pop(key, None)
+            results[key] = "unknown" if named in refused else _outcome(phases)
         if report.collection_errors:
             code = None
             results.update({_PLACE.sub("", node): "unknown" for node in report.collection_errors})
         texts.update({_PLACE.sub("", full(named)): text for named, text in (ran.get("failure_messages") or {}).items()})
-    return cloud.bind_output(ProbeRun(code, results, texts, "\n".join(tail), boundary),
+        # the typed records of the validated report (``report.wire()`` above), never the run's printed words
+        for named, found in (ran.get("failure_records") or {}).items():
+            # A valid report holds one record per failed phase. The case is an assertion only when every failed
+            # phase's record is one: a crash in any phase (a teardown's beside a call's assertion) is the case's kind,
+            # never hidden by the phase that failed first.
+            failed = [when for when in ("setup", "call", "teardown")
+                      if report.phases.get(full(named), {}).get(when) == "failed"]
+            assertions[_PLACE.sub("", full(named))] = bool(failed) and all(
+                any(record["when"] == when and record["kind"] in _ASSERTION_KINDS
+                    and record.get("assertion_from_test") is True for record in found) for when in failed)
+            failed += ["collect"]
+            found_kinds = [record["kind"] for when in failed for record in found if record["when"] == when]
+            kind = next((k for k in found_kinds if k not in _ASSERTION_KINDS), found_kinds[0] if found_kinds else None)
+            if kind is not None:
+                kinds[_PLACE.sub("", full(named))] = kind
+    return cloud.bind_output(ProbeRun(code, results, texts, "\n".join(tail), boundary, kinds, assertions),
                              cloud.boundary_sources(carried=origins))
 
 
@@ -616,7 +656,9 @@ def _gate(tree: Path, got: ProbeRun) -> list[str]:
     def cases(test: str) -> list[str]:
         return [v for k, v in got.results.items() if k.rsplit("::", 1)[-1].split("[")[0] == test]
 
-    crashed = sum(v == "error" or (v == "failed" and not re.match(r"assert|AssertionError|Failed", got.texts.get(k, "")))
+    # A failure is an assertion only by its typed record (``ProbeRun.assertions``), never by its message's words; a
+    # missing record or origin field (a report from an older bootstrap) establishes no assertion.
+    crashed = sum(v == "error" or (v == "failed" and not got.assertions.get(k, False))
                   for k, v in got.results.items())
     return scout_gate(tree.read_text(encoding="utf-8", errors="replace") if tree.is_file() else "",
                       exit_code=2 if got.exit is None else got.exit, collected=len(cases("test_cross")), broken=crashed,
@@ -674,9 +716,9 @@ def _scout(change: repo_tests.Change, task: str, text: str, where: Path, host: H
             "left_out": "" if usable else failed or "it exercised nothing on the base commit"}
 
 
-def _issue(task: str, proof: str) -> str:
+def _issue(task: str, proof: str, *, prefix: str = "") -> str:
     """The pack's first part: the token a reply must quote, then the task."""
-    return f"issue.txt:\n{proof}\n\n{task}"
+    return f"{prefix}issue.txt:\n{proof}\n\n{task}"
 
 
 def _head(patch: str, task: str, proof: str) -> str:
@@ -708,7 +750,8 @@ def _sent_head(patch: str, task: str, token: str) -> str:
     """The start of the pack as it is sent, what a review must read whole: the issue, the task in it as ``_seen`` masks it,
     alone (G6's own lines, the token a reply must quote among them, are put around it after), then ``patch``, the patch as
     ``_shown`` masks it."""
-    return _reproduction_prefix(masked=True) + f"{_issue(_seen(task).masked(), token)}\n\ncandidate.patch:\n{patch}"
+    prefix = _reproduction_prefix(masked=True)
+    return f"{_issue(_seen(task).masked(), token, prefix=prefix)}\n\ncandidate.patch:\n{patch}"
 
 
 #: The unchanged lines the reviewer's copy of a patch shows on each side of a change: as many as git's diff shows by default.
@@ -1041,7 +1084,7 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
         found = {**found, "verdict": "failed", "error": HIDDEN}
     if found["test"]:
         where.mkdir(parents=True, exist_ok=True)
-        (where / critic_file(n)).write_text(found["test"] + "\n", encoding="utf-8")
+        completion_record.replace_bytes(where / critic_file(n), (found["test"] + "\n").encode("utf-8"))
     notices = timeout_session.timeout_not_enforced if timeout_session is not None else []
     return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {}),
             **({"timeout_not_enforced": notices} if notices else {})}
@@ -1119,7 +1162,7 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
     read, kept, mine = repo_tests.diff_read(change), session / "rounds" / f"round-{n}.patch", critic_file(n)
     patch = read.text
     kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_bytes(patch.encode("utf-8"))
+    completion_record.replace_bytes(kept, patch.encode("utf-8"))
     (where / mine).unlink(missing_ok=True)
     def critic_call(**kwargs):
         if _clock() >= deadline:
@@ -1242,33 +1285,101 @@ class Step:
     ``WAIT``, when this step did nothing, as another of the session was running or the person must answer first. ``code``: the
     stable code of a call that tested nothing or left no clean review, for a surface with G6's envelope. ``note``: with no
     loop report, the message a hook shows the person in its place, including a model-free default review.
-    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``."""
+    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``.
+    ``gate``: a separate recovery explanation; the review's text and note stay exact."""
     action: str
     text: str = ""
     code: str = ""
     note: str = ""
     ending: str = ""
+    gate: str = ""
+    # Delivery provenance is process-local, never part of the persisted reply schema.
+    completion_digest: str = field(default='', compare=False, repr=False)
+    delivery_repeated: bool = field(default=False, compare=False, repr=False)
 
 
-def _load(session: Path) -> dict:
-    path = session / "state.json"
-    if not path.is_file():
-        return {}
+#: Files left by an incomplete first retained-state write.
+_SPARES = ("state.sha256", "state.json.new", "state.sha256.new")
+
+
+def _reply_fields(step: Step) -> dict:
+    return {key: value for key, value in asdict(step).items()
+            if key not in ('completion_digest', 'delivery_repeated', 'gate')}
+
+
+def _retained_state(path: Path) -> dict:
+    expected = path.with_suffix('.sha256').read_text(encoding='ascii')
+    return records.read_state(cloud.read_retained(path, expected))
+
+
+def _finish_record(session: Path) -> dict | None:
     try:
-        expected = (session / 'state.sha256').read_text(encoding='ascii')
-        state = _decode_json(cloud.read_retained(path, expected))
-        if not isinstance(state, dict):
-            raise ValueError('retained state is not an object')
-    except (OSError, TypeError, ValueError, RecursionError, MemoryError):
-        # Neither content nor control fields from unbound state are reusable.
-        state = {'done': True, 'code': cloud.REQUIRED, 'ending': 'untested', 'stop': cloud.WITHHELD,
-                 'consent_sources': [asdict(cloud.UNKNOWN)]}
+        record = completion_record.read(session)
+        if record is not None:
+            records.check_state(record['completion']['state'])
+            records.check_state(record['state'])
+        return record
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
+        cloud.record_sources((cloud.UNKNOWN,))
+        return None
+
+
+def _load(session: Path, *, binding: dict | None = None) -> dict:
+    """Read typed state, recovering a checked completion without losing its delivery obligations."""
+    path = session / "state.json"
+    record = _finish_record(session)
+    if not path.exists() and not path.is_symlink():
+        spares = [name for name in _SPARES if (session / name).exists()]
+        if record is not None:
+            # The checked finish is committed before its state projection. A
+            # crash here (also after acknowledgement) replays that typed state.
+            state = records.StateRecord({**record['state'], 'finish_digest': record['digest']})
+        elif not spares and not (session / 'finish.json').exists():
+            return records.StateRecord()
+        else:
+            state = records.unreadable(
+                f"its first write did not complete: {', '.join(spares) or 'completion'} without state.json",
+                asdict(cloud.UNKNOWN))
+    else:
+        try:
+            state = _retained_state(path)
+        except records.RecordError as exc:
+            state = records.unreadable(str(exc), asdict(cloud.UNKNOWN))
+        except (OSError, TypeError, ValueError, RecursionError, MemoryError):
+            state = records.unreadable("its bytes do not match the receipt beside them", asdict(cloud.UNKNOWN))
+        if record is not None and not state:
+            state = records.unreadable("its state has no run fields beside a completion", asdict(cloud.UNKNOWN))
+        if (record is not None and records.readable(state)
+                and state.get('finish_digest') == record['digest']):
+            # A matching state projection is written after the report. Replacing
+            # that report is damage, not an interrupted first projection to replay.
+            try:
+                cloud.read_retained(session / 'report.md', state.get('report_sha256'))
+            except (OSError, TypeError, ValueError):
+                state = records.unreadable("its report does not match the checked completion", asdict(cloud.UNKNOWN))
+    # Damage is an unreadable run even if a surviving completion has another
+    # binding. Only readable state may be classified as a sharing refusal.
+    if (records.readable(state) and record is not None and binding is not None
+            and record['completion']['binding'] != binding):
+        cloud.record_sources((cloud.UNKNOWN,))
+        return {'binding_refused': True}
     cloud.record_sources(source_refs(state))
     return state
 
 
 def read_report(session: Path, state: dict) -> str:
-    """Read a completed report only against the digest in its checked state."""
+    """Read checked completions or legacy reports; unreadable state yields only G6's explanation."""
+    if state.get('binding_refused'):
+        return ''
+    if not records.readable(state):
+        return state["stop"]
+    if state.get('finish_digest'):
+        record = _finish_record(session)
+        if record is not None and record['digest'] == state['finish_digest']:
+            cloud.record_sources(source_refs(record['state']))
+            return record['completion']['report']
+        cloud.record_sources((cloud.UNKNOWN,))
+        return cloud.WITHHELD
     path = session / 'report.md'
     if not path.is_file() and not state.get('done'):
         return ''
@@ -1296,29 +1407,230 @@ def source_refs(state: dict) -> tuple[cloud.Source, ...]:
 
 
 def _save(session: Path, state: dict, *, sources=None) -> None:
+    """Keep ``state`` as a typed record: its shape is checked first (``completion_records.encode_state``), so the loop never
+    writes a record it could not read back, nor over a run whose record it could not read."""
+    if not records.readable(state):
+        raise records.RecordError("state", "is the stand-in for an unreadable record, which is never written back")
     capture = _SOURCE_STATE.get()
     if sources is None:
         refs = tuple(capture.sources) if capture is not None else (*source_refs(state), cloud.UNKNOWN)
     else:
         refs = cloud.boundary_sources(sources, carried=cloud.prompt_sources())
     state['consent_sources'] = [asdict(source) for source in dict.fromkeys(refs)]
+    body = records.encode_state(state)
     session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    body = json.dumps(state).encode('utf-8')
-    cloud.write_retained(session / 'state.json', body)
+    completion_record.write_retained(session / 'state.json', body)
 
 
-def _finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "") -> Step:
-    """The end of the loop for this session: the report, which is kept beside the state, then the state that says so, with
-    the code and the ending a later call repeats, and ``patch``, the digest of the patch as the loop ended, which a repeat
-    compares with whatever ended it. A hook cut short between them ends the loop again, so no session ends with no report."""
-    session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    body = report.encode('utf-8')
-    (session / "report.md").write_bytes(body)
-    state.update(done=True, code=code, ending=ending, ended_patch=patch, report_sha256=cloud.sha256(body))
+def _project_finish(session: Path, record: dict) -> None:
+    completion_record.replace_bytes(session / 'report.md', record['completion']['report'].encode('utf-8'))
+    _save(session, {**record['state'], 'finish_digest': record['digest']})
+
+
+def _revise_finish(session: Path, state: dict, step: Step) -> None:
+    """Commit repair policy and its reply before projecting reopened state."""
+    record = _finish_record(session)
+    if record is not None and record['digest'] == state.get('finish_digest'):
+        records.encode_state(state)
+        record.update(state=dict(state), reply=_reply_fields(step), policy_applied=True, delivered=False)
+        completion_record.publish(session, record)
     _save(session, state)
+
+
+def _ack_finish(session: Path, step: Step) -> None:
+    record = _finish_record(session)
+    if record is not None and step.completion_digest and step.completion_digest != record['digest']:
+        return
+    if record is not None and not record['delivered']:
+        record.update(delivered=True, reply=_reply_fields(step), policy_applied=True)
+        try:
+            completion_record.publish(session, record)
+        except OSError:
+            # Delivery is at-least-once. An open Windows reader can prevent this
+            # advisory acknowledgement; the already prepared reply still goes out.
+            return
+    if record is not None and record['delivered']:
+        completion_record.clear_attempt(session)
+
+
+def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest: str | None = None) -> Step:
+    """Only a durable mark from an earlier attempt makes this delivery a repeat."""
+    record = _finish_record(session)
+    if (record is None or record['completion']['binding'] != binding
+            or step.action != STOP):
+        return step
+    replaced = expected_digest is not None and record['digest'] != expected_digest
+    if replaced:
+        # A prompt read before taking the step lock. The lock owner may have
+        # published a newer completion. Its own evidence and digest now own
+        # this attempt; never republish any bytes from the older read.
+        saved = record['completion']
+        step = Step(STOP, saved['report'], saved['code'], ending=saved['ending'])
+    report = step.text or (step.note if step.note == record['completion']['report'] else '')
+    if not report:
+        return step
+    step = replace(step, completion_digest=record['digest'])
+    repeated = (record['delivered'] or record.get('delivery_attempted', False)
+                or completion_record.attempted(session, record))
+    if not record.get('delivery_attempted'):
+        record['delivery_attempted'] = True
+        try:
+            completion_record.publish(session, record)
+        except OSError:
+            try:
+                completion_record.mark_attempt(session, record)
+            except OSError:
+                # Still deliver. If both writes fail, a later retry may also be
+                # unmarked. This delivery's own marker never labels it a repeat.
+                pass
+    if not repeated:
+        if step.note == ALREADY_ENDED:
+            return replace(step, note='')
+        return step
+    if step.note == CHANGED:
+        return replace(step, text=_repeat_report(step.text))
+    return replace(step, text=report, note=ALREADY_ENDED, delivery_repeated=not record['delivered'])
+
+
+def _repeat_report(report: str) -> str:
+    prefix = "Repeated completion report:\n\n"
+    return report if report.startswith(prefix) else prefix + report
+
+
+def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
+    """A delivery acknowledgement never suppresses an ended run's report."""
+    record = _finish_record(session)
+    report = ''
+    if record is not None and record['completion']['binding'] == state.get('task_binding'):
+        cloud.record_sources(source_refs(record['state']))
+        saved = record['completion']
+        report = saved['report']
+        if saved['patch'] and saved['patch'] != _patch_now(Path(saved['binding']['repo']), saved['binding']['base']):
+            return Step(STOP, f"{CHANGED}\n\n{report}", code or NO_CLEAN_REVIEW, CHANGED, 'untested')
+    return Step(STOP, report, code, ALREADY_ENDED, ending)
+
+
+def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *, record: dict | None = None) -> Step:
+    """Recompute the live disclosure on every report delivery, using the original report."""
+    if state.get('binding_refused'):
+        return step
+    if not records.readable(state):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
+    report_in_note = record is not None and step.note == record['completion']['report']
+    if step.action != STOP or not (step.text or report_in_note) or state.get('binding_refused'):
+        return step
+    prefix = "Repeated completion report:\n\n"
+    repeated = step.note == ALREADY_ENDED or step.text.startswith(prefix)
+    text = (step.text or step.note).removeprefix(prefix)
+    reviews = state.get('reviews') or []
+    ended = state.get('ended_patch') or (reviews[-1]['patch'] if reviews else '')
+    code, ending = step.code, step.ending
+    if record is not None:
+        saved = record['completion']
+        binding = saved['binding']
+        if (binding != state.get('task_binding', binding)
+                or (binding['repo'], binding['base']) != (str(Path(repo).resolve()), base)
+                or not saved['report']):
+            return step
+        # Text and identity always come from the same checked completion.
+        text = saved['report']
+        policy = record['reply']
+        if (record['policy_applied'] and policy['action'] == STOP
+                and policy['text'].startswith(text)):
+            text = policy['text']
+        ended = saved['patch']
+        if step.note == CHANGED:
+            code, ending = saved['code'], saved['ending']
+    elif step.note == CHANGED:
+        text = text.removeprefix(f"{CHANGED}\n\n")
+    if ended and _patch_now(Path(repo), base) != ended:
+        text = f"{CHANGED}\n\n{text}"
+        return replace(step, text=_repeat_report(text) if repeated else text,
+                       code=code or NO_CLEAN_REVIEW, note=CHANGED, ending='untested')
+    if report_in_note and not step.text:
+        return replace(step, note=text, code=code, ending=ending)
+    note = ALREADY_ENDED if repeated else '' if step.note == CHANGED or report_in_note else step.note
+    return replace(step, text=_repeat_report(text) if step.text.startswith(prefix) else text,
+                   code=code, note=note, ending=ending)
+
+
+def delivery_reply(session: Path, binding: dict, step: Step, *, state: dict | None = None) -> Step:
+    """Select and attempt a replacement under the step lock before live disclosure."""
+    if step.action != STOP:
+        return step
+    with _held(session):
+        record = _finish_record(session)
+        snapshot = _load(session, binding=binding)
+        if state is not None:
+            state.clear()
+            state.update(snapshot)
+            if isinstance(state, records.StateRecord):
+                state.readable = records.readable(snapshot)
+                state.problem = getattr(snapshot, "problem", "")
+        if snapshot.get('binding_refused'):
+            return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested")
+        if not records.readable(snapshot):
+            return Step(STOP, code=NO_CLEAN_REVIEW, note=snapshot["stop"], ending="untested")
+        if (record is not None and record['completion']['binding'] == binding
+                and step.completion_digest and step.completion_digest != record['digest']):
+            step = _attempt_finish(session, step, binding, expected_digest=step.completion_digest)
+        return post_reply_identity(binding['repo'], binding['base'], snapshot, step, record=record)
+
+
+def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
+                    binding: dict | None = None) -> dict:
+    """One publication owns report, completion state, identity and delivery."""
+    session.mkdir(parents=True, exist_ok=True, mode=0o700)
+    binding = binding if binding is not None else state.get('task_binding')
+    capture = _SOURCE_STATE.get()
+    refs = tuple(capture.sources) if capture is not None else (*source_refs(state), cloud.UNKNOWN)
+    completed = {**state, 'done': True, 'code': code, 'ending': ending, 'ended_patch': patch,
+                 'report_sha256': cloud.sha256(report.encode('utf-8')),
+                 'consent_sources': [asdict(source) for source in dict.fromkeys(refs)]}
+    completed.pop('finish_digest', None)
+
+    def candidate(snapshot: dict, reply: Step, saved_code: str, saved_ending: str) -> dict:
+        records.encode_state(snapshot)
+        completion = dict(report=report, code=saved_code, ending=saved_ending, patch=patch,
+                          binding=binding, state=snapshot)
+        identity = cloud.sha256(completion_record.canonical(completion))
+        return dict(completion=completion, digest=identity, state={**snapshot, 'finish_digest': identity},
+                    delivered=False, reply=_reply_fields(reply), policy_applied=False)
+
+    reply = Step(STOP, report, code, ending=ending)
+    record = candidate(completed, reply, code, ending)
+    alternate, unchanged = None, None
+    if binding and patch:
+        earlier = Step(STOP, f"{CHANGED}\n\n{report}", NO_CLEAN_REVIEW, CHANGED, "untested")
+        previous = _load(session, binding=binding)
+        # An existing ended run retains its boundary retry. A first finish of a
+        # moving patch still ends; it cannot silently arm another review.
+        snapshot = previous if previous.get('done') else {**completed, 'code': earlier.code, 'ending': earlier.ending}
+        snapshot = {**snapshot, 'code': earlier.code, 'ending': earlier.ending,
+                    'ended_patch': patch, 'report_sha256': completed['report_sha256']}
+        if previous.get(UNCONFINED_READ):
+            snapshot = {**snapshot, UNCONFINED_READ: previous[UNCONFINED_READ]}
+        alternate = candidate(snapshot, earlier, earlier.code, earlier.ending)
+        def unchanged():
+            return patch == _patch_now(Path(binding['repo']), binding['base'])
+    record = completion_record.publish(session, record, alternate=alternate, unchanged=unchanged)
+    completion_record.clear_attempt(session)
+    return record
+
+
+def _finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
+            binding: dict | None = None) -> Step:
+    record = _finish_record(session)
+    saved = record['completion'] if record is not None else {}
+    if (record is None or record['delivered'] or saved.get('report') != report or saved.get('patch') != patch
+            or saved.get('binding') != (binding if binding is not None else state.get('task_binding'))):
+        record = _publish_finish(session, state, report, code, ending, patch=patch, binding=binding)
+    _project_finish(session, record)
+    state.clear()
+    state.update(record['state'])
     if state.get("visible"):
         shutil.rmtree(state["visible"], ignore_errors=True)
-    return Step(STOP, report, code, ending=ending)
+    return Step(**record['reply'], completion_digest=record['digest'])
 
 
 def _before_fix() -> bool:
@@ -1547,7 +1859,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     from g6.harness import premortem_store
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     investigated = (_ensure_investigation(repo_tests.change(root, base), task, boundary_reason=boundary_reason)
@@ -1589,8 +1901,10 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
         provider = capture.client[0] if capture is not None else ""
     premortem_omitted: list[dict] = []
     intent = premortem_store.load(root, task, provider=provider, disclosures=premortem_omitted)
-    with session_frame.reviewing("stop"):
-        reply = behaviour.reviewed(review_patch, str(root), task,
+    from g6.harness import control
+
+    with control.reviewing("stop", root, base, task):
+        reply = review_standard.reviewed(review_patch, str(root), task,
             requirements=requirements, base=base, intent=intent, reuse_checks=True,
             timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
             search={"propose": not bool(why), "test_adequacy": True},
@@ -1632,7 +1946,10 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
             else:
                 completion["old_vs_new"] = patch_checks.review_change(changed, deadline=_monotonic_end(deadline))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
-        assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
+        assessment["report"] = original_report + "\n" + "\n".join(
+            [*patch_report._review_context(assessment), *control.lines(assessment)])
+        if not boundary_reason:      # W2 step 10: predictions first, then at most one confined base run
+            control.diagnosis(root, task, base, assessment, deadline=_monotonic_end(deadline))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)
 
@@ -1709,7 +2026,8 @@ def _failure_row(task: str, base: str, session: Path, state: dict, now: str, cau
             "models": {"agent": state.get("agent", ""),
                        "reviewer": next((one["reviewer"] for one in reversed(reviews) if one.get("reviewer")), "")},
             "session": session.name, "rounds": len(reviews),
-            "reviews": [{**{k: one[k] for k in ("verdict", "rule", "why", "test", "patch", "results")},
+            # a review's record holds its verdict, patch and results; an older one may lack its words, which are then ""
+            "reviews": [{**{k: one.get(k, "") for k in ("verdict", "rule", "why", "test", "patch", "results")},
                          "outcome": _round_outcome(one), "told": one.get("told", ""), "reviewer": one.get("reviewer", "")}
                         for one in reviews],
             "stop": state["stop"], "left": state.get("left", ""),
@@ -1751,7 +2069,7 @@ def _write_row(session: Path, state: dict) -> None:
         del state["row_due"]
         state.pop("row", None)
         state_path(*OWING, session.name).unlink(missing_ok=True)
-    except (OSError, ValueError, WorkspaceRefused) as exc:
+    except (OSError, ValueError, _WorkspaceRefused) as exc:
         state["row"] = f"{type(exc).__name__}: {exc}"[:300]
 
 
@@ -1897,6 +2215,8 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     if scout is None:
         return ""
     shipped, state = harness(), _load(session)
+    if not records.readable(state):     # no scout runs over a record that cannot be read; the Stop hook says why
+        return ""
     from g6.harness.completion_defaults import task_source
     refs = cloud.boundary_sources((cloud.Source.text(cloud.repository_source(root), 'repository', ''),
                                    task_source(root, task)),
@@ -1918,12 +2238,19 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
             _SOURCE_STATE.reset(token)
 
 
+@contextmanager
 def _held(session: Path) -> Any:
     """One step of a session at a time. The lock is the operating system's, so it dies with its process, and a hook that is
     killed leaves no session stuck. A call that cannot take it at once is refused (``WorkspaceRefused``): it does not wait
     its turn, as the step it found has not reached the agent yet, and a tree the agent never had the chance to touch would
     read as a finding it rejected."""
-    return Coordination(session / ".step").mutex(wait=0)
+    from g6.harness import control
+
+    if control._HELD.get() == Path(session):
+        yield  # A Python Stop observer can already hold this thread's session lock.
+        return
+    with Coordination(session / ".step").mutex(wait=0):
+        yield
 
 
 def settle() -> None:
@@ -1937,15 +2264,27 @@ def settle() -> None:
         try:
             with _held(run):
                 state = _load(run)
+                if not records.readable(state):     # its row cannot be read: its mark stays, and it holds up no other
+                    continue
                 if "row_due" not in state:
                     mark.unlink(missing_ok=True)
                     continue
                 _write_row(run, state)
                 _save(run, state)
-        except (WorkspaceRefused, OSError, ValueError):
+        except (_WorkspaceRefused, OSError, ValueError):
             continue
         if "row_due" in state:
             return
+
+
+@contextmanager
+def task_snapshot(session: Path, asked: dict):
+    """A hook's lookup is provisional until advance owns the prompt join's step lock."""
+    token = _TASK_SNAPSHOT.set((session, dict(asked)))
+    try:
+        yield
+    finally:
+        _TASK_SNAPSHOT.reset(token)
 
 
 def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scout: Host | None = None,
@@ -1962,14 +2301,44 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
 
     A step reads its round from the state and then writes that round's files, so two at once would undo each other: a call
     that finds another running does nothing, and says ``WAIT``."""
-    session = Path(session)
-    session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    settle()
+    from g6.harness import control
+
     try:
-        with _held(session):
-            return _advance(repo, task, base, session, scout, critic, said, answered, agent)
-    except WorkspaceRefused:
-        return Step(WAIT, ALREADY_RUNNING, BUSY)
+        session = Path(session)
+        session.mkdir(parents=True, exist_ok=True, mode=0o700)
+        settle()
+        with _held(session), control.held(session):
+            snapshot = _TASK_SNAPSHOT.get()
+            if snapshot is not None:
+                from g6.harness.completion_hook import _task
+
+                # Compare the complete task version before either control or review work.
+                if completion_record.canonical(_task(snapshot[0])) != completion_record.canonical(snapshot[1]):
+                    return Step(WAIT, 'The task changed before this review; the next Stop will include it.', BUSY)
+            if code := control.gate(session):
+                return Step(STOP, code=code, note=control._stop_note(code))
+            # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
+            # by default) may continue the stop once.
+            with control.stopping(session, said):
+                try:
+                    step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except _WorkspaceRefused:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - review errors use the same Stop classification
+                    return control._recovery_step(session, Step(STOP), exc, review=True)
+                return control.stop_or_ask(session, step)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
+    except _WorkspaceRefused as exc:
+        if exc.code != WORKSPACE_BUSY:
+            raise
+        return Step(WAIT, ALREADY_RUNNING, control._transition(control.StopState.CLEAR, "workspace_busy").code)
+    except Exception as exc:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
+        code = control._stop_error(exc, unlocked=True)
+        return Step(STOP, code=code, note=control._stop_note(code) +
+                    " This error was not persisted; the next Stop retries.")
 
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
@@ -1977,7 +2346,8 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
     from g6.harness.completion_defaults import task_source
 
     with cloud.collect_sources() as capture:
-        cloud.record_sources((*source_refs(_load(session)),
+        initial_state = _load(session, binding=_task_binding(repo, task, base))
+        cloud.record_sources((*source_refs(initial_state),
             cloud.Source.text(cloud.repository_source(repo), 'repository', str(Path(repo).resolve())),
             task_source(repo, task)))
         if said.strip():
@@ -1992,13 +2362,53 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                 try:
                     from g6.harness.completion_defaults import stop_policy
 
+                    if not records.readable(initial_state) and not initial_state.get('binding_refused'):
+                        return Step(STOP, code=NO_CLEAN_REVIEW, note=initial_state["stop"], ending="untested")
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
-                    return stop_policy(session, step, said=said)
+                    if step.note == CHANGED:
+                        # Never apply current-task repair policy to earlier evidence.
+                        record = _finish_record(session)
+                        if record is not None and record['completion']['binding'] == _task_binding(repo, task, base):
+                            step = _attempt_finish(session, step, _task_binding(repo, task, base))
+                            _ack_finish(session, step)
+                        return step
+                    record = _finish_record(session)
+                    replayed_policy = (record is not None and record['policy_applied']
+                                       and step == Step(**record['reply']))
+                    earlier_result = (record is not None and record['reply']['note'] == CHANGED
+                                      and _load(session).get('finish_digest') == record['digest'])
+                    if not replayed_policy and not earlier_result:
+                        step = stop_policy(session, step, said=said)
+                    step = _attempt_finish(session, step, _task_binding(repo, task, base))
+                    _ack_finish(session, step)
+                    return step
                 finally:
                     _CONSENT.reset(latch)
         finally:
             _STOP_INVESTIGATION.reset(investigation_token)
             _SOURCE_STATE.reset(token)
+
+
+def _unconfined_again(repo: str | Path, base: str, state: dict) -> bool:
+    """Whether an ended loop's model-free review read its patch with no operating-system boundary (``UNCONFINED_READ``),
+    before any reviewer round started, and a boundary is now there for that same patch: then the loop reads it again,
+    once (limit-stop-rereview-after-boundary). Any other ended loop, and a state with no such key, ends as it did. A
+    repository that can no longer be read leaves the loop ended; a stop and an unconfirmed cleanup are raised. Admission
+    is provisional: the caller rechecks the identity after its last boundary probe, before spending this retry."""
+    read = state.get(UNCONFINED_READ)
+    if not read or "started" in state:
+        return False
+    try:
+        root = repo_tests.checked_repo(repo)
+        return read == digest(repo_tests.diff_text(repo_tests.change(root, base))) and not proposer.boundary(root)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
+    except (OSError, ValueError):     # a RepoRefused is a ValueError
+        return False
+
+
+def _task_binding(repo: str | Path, task: str, base: str) -> dict:
+    return dict(repo=str(Path(repo).resolve()), task=task, base=base)
 
 
 def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
@@ -2007,7 +2417,39 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     ends = _clock() + STOP_S - REVIEW_S  # Investigation and preparation spend this step's loop allowance.
     if (slot := _STOP_INVESTIGATION.get()) is not None:
         slot["loop_ends"] = ends
-    state = _load(session)
+    binding = _task_binding(repo, task, base)
+    state = _load(session, binding=binding)
+    if state.get('binding_refused'):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
+                    text="The saved report belongs to an earlier task. " + CHANGED)
+    if not records.readable(state):
+        # Preserve unreadable bytes and never reuse their content or control fields.
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
+    record = _finish_record(session)
+    if state.get('binding_refused') or (record is not None and record['completion']['binding'] != binding):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
+                    text="The saved report belongs to an earlier task. " + CHANGED)
+    if record is not None and not record['delivered']:
+        saved = record['completion']
+        _project_finish(session, record)
+        reply = Step(**record['reply'])
+        if saved['patch'] and saved['patch'] != _patch_now(Path(repo), base):
+            return Step(STOP, f"{CHANGED}\n\n{saved['report']}", saved['code'], CHANGED, 'untested')
+        if reply.note == CHANGED:
+            # The saved alternate described a past comparison, not this delivery.
+            return Step(STOP, saved['report'], saved['code'], ending=saved['ending'])
+        return reply
+    if (record is not None and record['delivered'] and not answered and not said.strip()
+            and state.get('finish_digest') == record['digest'] and not state.get('done')
+            and record['reply']['action'] == CONTINUE
+            and record['completion']['binding'] == _task_binding(repo, task, base)
+            and record['completion']['patch'] == _patch_now(Path(repo), base)):
+        return Step(**record['reply'])
+    state['task_binding'] = binding
+    retained = record is not None and record['digest'] == state.get('finish_digest')
+    ended_code = record['completion']['code'] if retained else state.get('code', '')
+    ended_ending = record['completion']['ending'] if retained else state.get('ending', '')
+    retry_read, retry_note = "", ALREADY_READ
     if patch_report.legacy_review_notes(state.get("reviews") or []):
         reason = state["stop"] = "saved reviewer failures lack parent observations; no checks ran in this call"
         report = _reviews_report(state, reason, NO_CLEAN_REVIEW, "untested", "")
@@ -2021,12 +2463,17 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         newly_shared = (cloud.calling_capture() is not None and not state.get("reviews")
                         and not state.get("critic") and critic_host() is not None)
         spent = state.get("check_repairs", 0) + sum(one.get("tree") is not None for one in state.get("rounds", []))
-        if not newly_shared or spent >= MAX_REPAIRS:
-            return Step(STOP, code=state.get("code", ""), note=ALREADY_ENDED, ending=state.get("ending", ""))
-        state["check_repairs"] = spent
-        state["scout_rounds"] = state.pop("rounds", [])
-        for key in ("done", "reviewed", "stop", "started"):
-            state.pop(key, None)
+        if not newly_shared and spent < MAX_REPAIRS and _unconfined_again(repo, base, state):
+            retry_read, retry_note = state[UNCONFINED_READ], ALREADY_ENDED
+            for key in ("done", "reviewed", "stop", UNCONFINED_READ):    # read it again, now confined: once
+                state.pop(key, None)
+        elif not newly_shared or spent >= MAX_REPAIRS:
+            return _ended_reply(session, state, ended_code, ended_ending)
+        else:
+            state["check_repairs"] = spent
+            state["scout_rounds"] = state.pop("rounds", [])
+            for key in ("done", "reviewed", "stop", "started"):
+                state.pop(key, None)
     state["agent"] = agent or state.get("agent", "")
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
@@ -2037,7 +2484,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         state["stop"] = text
         _owe_row(task, base, session, state, _patch_now(root, base), cause)
         _write_row(session, state)
-        now = _patch_now(root, base)    # the patch as the loop ends: read after the row's wait, as ``_review_end`` reads it
+        # The untested refusal ends on the patch after the row's last wait. The
+        # earlier review identity remains in reviewed/reviewed_unconfined.
+        now = _patch_now(root, base)
         reviews = state.get("reviews") or []
         if not reviews or untested:
             return _finish(session, state, text, code, "untested", patch=now)
@@ -2051,49 +2500,76 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         return (_review_end(root, task, base, session, state, WITHDRAWN) if state.get("reviews") else
                 Step(STOP, code=NO_PYTHON, note=NOTHING_CHANGED, ending="untested"))
     if state.get("reviewed") and "started" not in state and state["reviewed"] == digest(repo_tests.diff_text(change)):
-        return Step(STOP, note=ALREADY_READ)
+        if not _unconfined_again(repo, base, state):
+            return Step(STOP, note=ALREADY_READ)
+        retry_read = state[UNCONFINED_READ]
+        state.pop(UNCONFINED_READ)       # a hook cut short after an unconfined read: read it again, now confined: once
     if not task.strip():
         return refused(NO_TASK, "G6_E_INPUT_VALIDATION", UNASKED)
     why = proposer.boundary(root)
+    # This probe can wait too. Move the retry's fresh identity read here, after the LAST boundary probe;
+    # diff_text(change) alone would miss newly added files. A changed/unreadable patch leaves the saved run intact.
+    if retry_read and retry_read != _patch_now(root, base):
+        return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
     if why:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
-        reviewed = digest(repo_tests.diff_text(change))
+        reviewed = _patch_now(root, base)
         started = _clock()
         report = _final_review(root, task, base, boundary_reason=why, **({'session': session} if
             model_free_probes.enabled() else {}))
+        if not reviewed or reviewed != _patch_now(root, base):
+            return Step(STOP, f"{CHANGED}\n\n{report}", NO_CLEAN_REVIEW, CHANGED, "untested")
         state["final_assessment"] = getattr(report, "assessment", {})
         seconds = _clock() - started
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
-        state["reviewed"] = reviewed
+        state["reviewed"] = state[UNCONFINED_READ] = reviewed
         return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
+    state.pop(UNCONFINED_READ, None)     # from here the patch is read with the boundary
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
     reviewing = critic is not None and not scouts_selected
     if not reviewing:
         scout = scout or scout_host()
+        # Host selection may wait or observe the tree too. Admit nothing changed
+        # since the checked retry, including newly created files.
+        if retry_read and retry_read != _patch_now(root, base):
+            return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                    Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
         if scout is None:
             # Keep this public hint independent of the private host path: this
             # run's retained sources also reach the critic after a later grant.
             path = "the person's key file"
-            reviewed = digest(repo_tests.diff_text(change))
+            reviewed = _patch_now(root, base)
             started = _clock()
             report = _final_review(root, task, base, **({'session': session} if
                 model_free_probes.enabled() else {}))
+            if not reviewed or reviewed != _patch_now(root, base):
+                # The review read a moving tree: retain the original retry state
+                # and disclose this result only as an earlier-patch report.
+                return Step(STOP, f"{CHANGED}\n\n{report}", NO_CLEAN_REVIEW, CHANGED, "untested")
             state["final_assessment"] = getattr(report, "assessment", {})
             seconds = _clock() - started
             report += (f"\n\nThe patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "
                        "No reviewer loop ran; loop ending: untested.\n"
                        + (NOT_APPROVED if _scouts_chosen() else NOT_ON).format(path=path))
             state["reviewed"] = reviewed
-            _finish(session, state, report, ending="untested", patch=reviewed)
-            return Step(STOP, note=report, ending="untested")
+            # Publish the result as soon as it is complete. _finish only projects
+            # this already atomic record; no early state save consumes the retry.
+            _publish_finish(session, state, report, ending="untested", patch=reviewed)
+            finished = _finish(session, state, report, ending="untested", patch=reviewed)
+            return (finished if finished.note == CHANGED else
+                    Step(STOP, code=finished.code, note=finished.text, ending=finished.ending))
         critic = critic or critic_host()
     shipped = harness()
     # At a Stop on a recognised client, probes require explicit provider enrolment;
     # the independent review needs repository consent. Explicit Python callers retain their mode.
     if reviewing:
         scout = (scout or scout_host()) if cloud.calling_capture() is not None else None
+    if retry_read and retry_read != _patch_now(root, base):
+        return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
     if critic is not None:
         _ensure_investigation(change, task, caller=critic)
     state.setdefault("started", time.time())

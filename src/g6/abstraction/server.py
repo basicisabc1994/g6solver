@@ -38,10 +38,17 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import inspect
 import json
+import logging
 import math
 import os
+import threading
+import uuid
+from collections.abc import MutableMapping
+from contextvars import ContextVar
+from copy import deepcopy
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp import server as _sdk
@@ -51,8 +58,9 @@ from .cegar import (find_counterexamples as _find_cexs, refine_until,
                     tighten_until)
 from .diagnostics import diagnose as _diagnose
 from .domain import ConcreteDomain
+from .g6_adapter import attach_abstraction_envelope
 from .gate import run_gate
-from .library import Library, STALE_WARN
+from .library import Library, STALE_WARN, SavedLibraryCorruptError, StatePathDirectoryError, SupersededEvidenceError
 from .pruning import advise_pruning as _advise
 
 # The mcp SDK's FastMCP builds its settings with env_file=".env", read from the folder the server starts in, which is
@@ -81,11 +89,93 @@ def _tool():
     """``mcp.tool()``, described by the function's cleaned docstring: from Python 3.13 the compiler strips a
     docstring's shared indentation, so the raw docstring would show an agent other text on 3.13 than on 3.12."""
     def register(fn):
-        return mcp.tool(description=inspect.cleandoc(fn.__doc__ or ""))(fn)
+        @wraps(fn)
+        def guarded(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as exc:
+                return _failure_reply(fn.__name__, exc)
+
+        return mcp.tool(description=inspect.cleandoc(fn.__doc__ or ""))(guarded)
     return register
 
-_domains: dict[str, ConcreteDomain] = {}
 _library = Library()
+
+
+class _DomainView:
+    """A Python host's retained domain handle follows atomic trace appends.
+
+    The publication itself contains concrete, unmodified domain snapshots.
+    Replacement/restore ends a handle's lineage; MCP reads the snapshots.
+    """
+
+    def __init__(self, library, domain):
+        self.library = library
+        self.domain = domain
+        self.origin = getattr(domain, "_trace_origin", domain)
+
+    def _current(self):
+        current = self.library.domains.get(self.domain.name)
+        if current is not None and getattr(current, "_trace_origin", current) is self.origin:
+            return current
+        return self.domain
+
+    def __getattr__(self, name):
+        return getattr(self._current(), name)
+
+    def __deepcopy__(self, memo):
+        return deepcopy(self._current(), memo)
+
+
+class _LiveDomains(MutableMapping):
+    """Compatibility view; domains live in the library's single publication."""
+
+    def __init__(self):
+        self.views = {}
+        self.owner = _library
+
+    def __getitem__(self, name):
+        if self.owner is not _library:
+            self.views.clear()
+            self.owner = _library
+        domain = _library.domains[name]
+        view = self.views.get(name)
+        if view is None or view.origin is not getattr(domain, "_trace_origin", domain):
+            view = self.views[name] = _DomainView(_library, domain)
+        return view
+
+    def __setitem__(self, name, value):
+        _library.domains = {**_library.domains, name: value}
+
+    def __delitem__(self, name):
+        domains = dict(_library.domains)
+        del domains[name]
+        _library.domains = domains
+        self.views.pop(name, None)
+
+    def __iter__(self):
+        return iter(_library.domains)
+
+    def __len__(self):
+        return len(_library.domains)
+
+
+_domains = _LiveDomains()
+
+
+def _adopt_domains():
+    """Accept a Python host's explicit replacement before taking an operation.
+
+    MCP never replaces this compatibility view: all its writes are staged.
+    """
+    global _domains
+    if not isinstance(_domains, _LiveDomains):
+        _library.domains = dict(_domains)
+        _domains = _LiveDomains()
+
+
+_commit_lock = threading.RLock()
+_autosave_committed = ContextVar("abstraction_autosave_committed", default=False)
 
 #: The directory the person who runs the server declares; every file path is read inside it.
 DIR_ENV = "ABSTRACTION_MCP_DIR"
@@ -94,6 +184,8 @@ STATE_ENV = "ABSTRACTION_MCP_STATE"
 FILE_TOOLS = ("load_dataset", "save_state", "load_state")
 DENIED = "G6_E_SENSITIVE_COMPONENT_DENIED"
 PATH_REFUSED = "G6_E_ABSTRACTION_PATH_REFUSED"
+NOT_TIGHTENED = "G6_E_ABSTRACTION_NOT_TIGHTENED"
+LIBRARY_CORRUPT = "G6_E_LIBRARY_CORRUPT"
 #: The setting g6-mcp reads (``g6.mcp.SENSITIVE_ENV``). A component may not import g6.mcp, the surface above the
 #: components, so it is parsed here by the same rule; a test keeps the two in step.
 SENSITIVE_ENV = "G6_MCP_SENSITIVE"
@@ -121,11 +213,15 @@ def _inside_dir(path: str) -> str:
         raise FileRefused(PATH_REFUSED, f"no state directory is declared: the person who runs this server names "
                                         f"one in {DIR_ENV}, and every file path must lie inside it")
     base = Path(root).resolve()
-    target = (base / path).resolve()  # an absolute path replaces base; symlinks are followed
+    named = os.path.abspath(os.path.join(root, path))
+    target = Path(named).resolve()  # Follow links for containment, not evidence identity.
     if not target.is_relative_to(base):
         raise FileRefused(PATH_REFUSED, f"{path!r} is outside the state directory {DIR_ENV} declares; give a path "
                                         "inside it")
-    return str(target)
+    try:
+        return _library._state_key(named)
+    except ValueError:
+        raise FileRefused(PATH_REFUSED, "Ambiguous state file spelling; use an ordinary file name.") from None
 
 
 def _file_path(tool: str, path: str) -> str:
@@ -144,36 +240,591 @@ def _state_path() -> str | None:
     return _inside_dir(name) if name else None
 
 
-def _refused(exc: FileRefused) -> str:
-    return _j({"error": str(exc), "code": exc.code, "completion_state": "blocked-escalated"})
+def _refused(exc: FileRefused, operation: str) -> str:
+    return _guarded_reply(operation, lambda: {
+        "error": str(exc), "code": exc.code, "completion_state": "blocked-escalated"})
 
 
 def _autoload() -> None:
     """Load the state file at start. A state file outside the declared directory stops the server starting."""
-    global _library, _domains
-    path = _state_path()
-    if path and os.path.exists(path):
-        _library, _domains = Library.load(path)
-
-
-def _autosave() -> None:
     path = _state_path()
     if path:
-        _library.save(path, _domains)
+        try:
+            key = _library._state_key(path)
+            if not _library._initial_absence(key):
+                _commit(_Operation(), target=path, restore=Library.load(path))
+            else:
+                _library.refresh_from_disk(path)
+        except SupersededEvidenceError:
+            # _Operation already healed the facade. Keep that successor and
+            # its loaded/unverified status; startup must still reach transport.
+            logging.getLogger(__name__).warning(
+                "[%s] Saved evidence was superseded; serving the healed successor. "
+                "Revalidate before relying on it.", NOT_TIGHTENED)
+        except (Exception, KeyboardInterrupt):
+            # Malformed saved evidence must not remove the MCP recovery surface.
+            # Reread even after an interrupted restore; unreadable entries are
+            # quarantined and every affected tool returns the full refusal.
+            try:
+                _library.reconcile_from_disk(path)
+            except (Exception, KeyboardInterrupt):
+                _library.reconcile_from_disk(path)
+            logging.getLogger(__name__).warning(
+                "[%s] Saved evidence is unavailable; serving blocked replies.", NOT_TIGHTENED)
 
 
-def _dom(name: str) -> ConcreteDomain:
-    if name not in _domains:
-        raise ValueError(f"unknown domain {name!r}; loaded: {list(_domains)}")
-    return _domains[name]
+def _autosave() -> str | None:
+    """Direct calls commit; a commit's notification has already saved its state.
+
+    Retain the post-publication instrumentation boundary with no library lock
+    held. A writer started there is a new operation, checked again at reply time.
+    """
+    if _autosave_committed.get():
+        return None
+    _commit()
+    return None
+
+
+def _read_library() -> tuple[Library, Library]:
+    """Heal first, then retain exactly one publication for an entire reply."""
+    with _commit_lock:
+        _adopt_domains()
+        library = _library
+        library.refresh_from_disk(_state_path())
+        if library._disk_error is not None:
+            raise ValueError(library._disk_error)
+        return library, library.snapshot()
+
+
+def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
+                snapshot: tuple[Library, Library] | None = None,
+                rebuild: bool = True, path: str | None = None, export: bool = False,
+                pending_load: _Operation | None = None) -> str:
+    """Build on one snapshot; retry once, then explicitly withdraw stale evidence."""
+    library, view = snapshot if snapshot is not None else _read_library()
+    for attempt in range(2):
+        def guarded_build():
+            try:
+                payload = {**build(view), "generation_used": view._generation}
+                if view._disk_error is not None:
+                    return _evidence_blocked(
+                        name, payload, "Saved evidence is unavailable; repair the state file before retrying.")
+                if (view.loaded_unverified or view._loaded_from_disk) and "completion_state" not in payload:
+                    # Readable restored evidence is served with a caveat. This
+                    # labels the read, without reaffirming any entry's verdict
+                    # or upgrading an existing refusal (e.g. superseded work).
+                    ids = uuid.uuid4().hex[:12]
+                    payload = {
+                        **payload, "request_id": ids, "run_id": ids,
+                        "completion_state": "qualified-draft", "reliability_status": "amber",
+                        "warning_card": {"code": NOT_TIGHTENED, "module_status": "",
+                                         "message": "Saved evidence was reloaded; revalidate before relying on it."},
+                        "evidence": {"source": "g6.abstraction.library", "entry_id": None,
+                                     "module_status": "", "oracle_strength": ""},
+                        "verification_report": {"component": "abstraction", "operation": name,
+                                                "module_status": ""},
+                        "human_review_required": True, "claims_ledger": {}, "grounding_quality": {},
+                    }
+                return payload
+            except Exception as exc:
+                return _evidence_blocked(name, {"error": _exception_text(exc)},
+                                         "Evidence unavailable; revalidate before relying on it.")
+
+        result = _guarded_reply(name, guarded_build)
+        with _commit_lock:
+            reply_path = _state_path() if export else (path if path is not None else _state_path())
+            if pending_load is None:
+                library.refresh_from_disk(reply_path)
+            current = False
+            try:
+                # Re-read the captured generation AFTER building/serializing.
+                # Hold the durable lock through the final return decision so
+                # another process cannot publish between check and decision.
+                # The export receipt must still be current, but only the active
+                # file may refresh or reconcile live evidence, including faults.
+                with view.saved_current(reply_path):
+                    export_path = path if export and os.path.normcase(path) != os.path.normcase(reply_path or "") else None
+                    if (export_path and reply_path
+                            and view._state_key(export_path) in view._entry_aliases(reply_path, export_path)):
+                        # Joined spellings share the sibling lock already held.
+                        # Locking it again through a junction conflicts with our
+                        # own handle on Windows, including on a true first run.
+                        export_path = None
+                    with view.saved_current(export_path):
+                        expected = view._publication if pending_load is None else pending_load.pending_load
+                        if library is _library and library._publication is expected:
+                            current = True
+            except SupersededEvidenceError:
+                pass
+            finally:
+                # Also covers a failure acquiring or releasing the final lock.
+                # Reconciliation retains trust only for the identical record.
+                if reply_path and pending_load is None:
+                    try:
+                        library.reconcile_from_disk(reply_path)
+                    finally:
+                        library.reconcile_from_disk(reply_path)
+            expected = view._publication if pending_load is None else pending_load.pending_load
+            if current and library._publication is expected:
+                if pending_load is not None:
+                    # A read-only restore has no durable commit to recover.
+                    # Publish only after serialization AND both lock exits pass.
+                    # A guarded serializer fallback is a refusal, not a load.
+                    if "loaded" not in _decode_json(result):
+                        return result
+                    view._merge_evidence(library)
+                    library.mu, library.kappa = view.mu, view.kappa
+                    library.k_permutations = view.k_permutations
+                    library._publication = view._publication
+                    library._retained_disk_error = None
+                    return result
+                if library._disk_error is None:
+                    return result
+        if not rebuild:
+            return _superseded_reply(name, view._generation)
+        if not attempt:
+            library, view = _read_library()
+    return _superseded_reply(name, view._generation)
+
+
+def _superseded_reply(name: str, generation: int, entry_id: str | None = None) -> str:
+    message = "The reply's publication was superseded; revalidate before use."
+    if entry_id is None:
+        return _blocked_reply(name, {"generation_used": generation, "superseded": True}, message)
+
+    def build(view):
+        entry = view.entries.get(entry_id)
+        # Rebuild from this publication alone. The operation's old work payload
+        # cannot accompany a newer entry, but its id remains useful for recovery.
+        return _evidence_blocked(name, {
+            "generation_used": view._generation, "superseded": True,
+            "superseded_generation": generation,
+            "new_entry": entry.to_dict() if entry is not None else None}, message)
+
+    return _read_reply(name, build)
+
+
+class _Operation:
+    """An operation's read snapshot and private publication candidate."""
+
+    def __init__(self, *, load_path: str | None = None) -> None:
+        with _commit_lock:
+            _adopt_domains()
+            self.library = _library
+            with self.library._lock:
+                if load_path is not None:
+                    self.library._initial_absence(self.library._state_key(load_path))
+                # Explicit restore reads its requested source before consulting
+                # autosave. A damaged active file must leave this door usable.
+                if load_path is None and self.library.refresh_from_disk(_state_path()):
+                    raise SupersededEvidenceError("Saved evidence was reloaded; retry on the current publication.")
+                if self.library._disk_error is not None and load_path is None:
+                    raise ValueError(self.library._disk_error)
+                self.generation = self.library._generation
+                self.structure_generation = self.library._structure_generation
+                self.sources = dict(self.library.domains)
+                self.observed = deepcopy(self.library.domains)
+                self.domains = dict(self.library.domains)
+                self.staged = self.library.fork()
+        self.trace_update: tuple[ConcreteDomain, ConcreteDomain] | None = None
+        self.path: str | None = None
+        self.pending_load = None
+        self.defer_load = False
+
+    def evaluate(self, abstraction, domain, **kwargs):
+        # Call the real instance boundary (including host instrumentation), but
+        # ask it to evaluate privately. No entry, counter or successor is live yet.
+        live_source = self.sources.get(domain.name) is domain
+        prepared = self.library.evaluate(abstraction, domain, publish=False,
+                                         read_current=live_source, **kwargs)
+        self.staged = prepared.library
+        self.generation = prepared.generation
+        if live_source:
+            # Trace appends completed before the first evaluation read are part
+            # of its evidence. Later appends are caught by the revision CAS and
+            # the domain-content check. Domain/lineage changes never rebase.
+            self.observed[domain.name] = prepared.domain
+            self.sources[domain.name] = prepared.source
+            self.domains[domain.name] = prepared.source
+        return prepared.entry
+
+
+def _commit(operation: _Operation | None = None, *, target: str | None = None,
+            restore: tuple[Library, dict[str, ConcreteDomain]] | None = None,
+            prepare: Callable[[_Operation], None] | None = None, export: bool = False) -> _Operation:
+    """The sole server publication point, after all preparation/evaluation.
+
+    Validate the read revision, domain identities and evaluated trace before
+    any saved or live state changes. Persistence CAS precedes live publication,
+    so a stale independent server cannot publish even locally on a failed save.
+    """
+    path = target if target is not None else _state_path()
+    authority = _state_path() if export or restore is not None else path
+    with _commit_lock:
+        # Short writers (trace append and explicit autosave) take their snapshot
+        # here so evaluation cannot interleave between their read and CAS.
+        if operation is None:
+            operation = _Operation()
+        try:
+            _commit_locked(operation, path, restore, prepare, export=export)
+        finally:
+            # A refused candidate's reads still establish evidence about its
+            # target, including a record which could not be decoded at all.
+            with operation.library._lock:
+                # Refused candidates contribute observations, never uncommitted
+                # receipts. Every receipt batch was already versioned at issue.
+                for observed in operation.staged._observed_state_paths:
+                    operation.library._observe_path(observed)
+                # A floor raised by an issued receipt survives a refused
+                # candidate and cannot be lost with its versioned evidence.
+                operation.library._raise_floors(operation.staged._receipt_floors)
+            if authority and operation.pending_load is None:
+                # The receipt and the inner recovery are both interruptible.
+                # Before releasing the facade, reread every field from disk,
+                # even if an inner recovery swallowed its own finite fault.
+                # An identical durable publication retains identity and trust.
+                try:
+                    operation.library.reconcile_from_disk(authority)
+                finally:
+                    operation.library.reconcile_from_disk(authority)
+    if target is None and restore is None:
+        token = _autosave_committed.set(True)
+        try:
+            _autosave()
+        finally:
+            _autosave_committed.reset(token)
+    return operation
+
+
+def _commit_locked(operation, path, restore, prepare, *, export=False):
+    """Commit with the server lock held; notify only after releasing both locks."""
+    library = operation.library
+    authority = _state_path() if export or restore is not None else path
+    try:
+        with library._lock:
+            if path and os.path.isdir(path):
+                raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
+            if export and path and authority and library._entry_relation(path, authority) is None:
+                raise SupersededEvidenceError(
+                    "The export target may be the active entry; its folder cannot be confirmed.")
+            if restore is None and library.refresh_from_disk(authority):
+                raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
+            if (library is not _library or operation.generation != library._generation
+                    or operation.structure_generation != library._structure_generation
+                    or operation.sources.keys() != library.domains.keys()
+                    or any(library.domains[name] is not source or source != operation.observed[name]
+                           for name, source in operation.sources.items())):
+                raise SupersededEvidenceError("Evidence changed before publication; revalidate the current entry.")
+            if restore is not None:
+                # A new publication invalidates outstanding work even when the
+                # loaded revision has the same ids. Keep the facade's path tokens.
+                restored, domains = restore
+                restored.domains = domains
+                source = next(iter(restored._saved_generations))
+                # Validate the exact requested record against this facade's
+                # path-specific high-water marks before any restore write.
+                with open(source, encoding="utf-8") as fh:
+                    state = _decode_json(fh.read())
+                library._check_saved_state(state, source)
+                if restored._saved_digests[source] != Library._state_digest(state):
+                    if state.get("generation", 0) <= restored._saved_generations[source]:
+                        # The decoded source is already an observed path receipt,
+                        # even on a fresh facade. Recovery must not reinterpret
+                        # an equal-generation replacement as an unseen import.
+                        library._issue_receipts(
+                            {source}, restored._saved_generations[source], restored._saved_digests[source])
+                        library._check_saved_state(state, source)
+                    # A public load callback may have raced a newer disk save.
+                    library.refresh_from_disk(source)
+                    raise SupersededEvidenceError("Restore source changed after decoding; retry the load.")
+                # A load follows the source's current record under every held
+                # spelling of that file, retaining independent paths' evidence.
+                fresh_legacy = not library._saved_generations and state.get("generation", 0) == 0
+                tokens, digests = library._refreshed_receipts(state, source)
+                restored._saved_generations = tokens
+                restored._saved_digests = digests
+                restored._merge_evidence(library)
+                operation.staged = restored
+                operation.domains = domains
+                target_key = library._state_key(path) if path else None
+                reading_current = target_key is None or target_key == source
+                if not reading_current and os.path.exists(path):
+                    try:
+                        with open(path, encoding="utf-8") as fh:
+                            active_state = _decode_json(fh.read())
+                        active, active_domains = Library._from_state(active_state, path)
+                        library._check_saved_state(active_state, target_key)
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        # Only the explicit backup-content write below can repair
+                        # corrupt active bytes, at a strictly newer generation.
+                        pass
+                    else:
+                        if active.to_state(active_domains) == restored.to_state(domains):
+                            # An identical-content import performs no disk write.
+                            # Bind both paths without manufacturing a generation.
+                            restored._issue_receipts(
+                                {target_key}, active._saved_generations[target_key], active._saved_digests[target_key])
+                            if (target_key in library._entry_aliases(source)
+                                    and active._saved_generations[target_key] == library._saved_generations.get(target_key)
+                                    and library._disk_error is None
+                                    and library.to_state(library.domains) == restored.to_state(domains)):
+                                # Another spelling of our exact current record
+                                # does not import new evidence. Retain only the
+                                # trust already held in this live publication;
+                                # followed or restored evidence stays unverified.
+                                restored.loaded_unverified = set(library.loaded_unverified)
+                                restored._loaded_from_disk = library._loaded_from_disk
+                            reading_current = True
+                if reading_current:
+                    # Loading the current file (including a fresh legacy import)
+                    # is a read, not a rollback or a backup-content restore.
+                    restored._generation = max(library._generation + 1, restored._generation)
+                    if fresh_legacy:
+                        restored._generation = 0
+                    restored._structure_generation = library._structure_generation + 1
+                    restored._merge_evidence(library)
+                    if operation.defer_load:
+                        operation.pending_load = library._publication
+                    else:
+                        library.mu, library.kappa = restored.mu, restored.kappa
+                        library.k_permutations = restored.k_permutations
+                        library._publication = restored._publication
+                        library._retained_disk_error = None
+                    operation.path = path
+                    return operation
+            if prepare is not None:
+                prepare(operation)
+            staged = operation.staged
+            staged._generation = library._generation + 1
+            staged._structure_generation = library._structure_generation + (operation.trace_update is None)
+            staged.domains = operation.domains
+            # Build the complete candidate BEFORE the disk CAS. save() only fills
+            # its private durable-token dictionary; it never changes the snapshot.
+            candidate = staged
+            # Refused doors advance the independent evidence revision. Union
+            # their receipts and observations before any candidate disk CAS.
+            candidate._merge_evidence(library)
+            write_path = path
+            named_paths = ()
+            if export and path and authority:
+                named_key = library._state_key(path)
+                aliases_active = named_key in candidate._entry_aliases(authority, path)
+                if aliases_active:
+                    # Named spellings have separate evidence, but an export to
+                    # the active file must obey its existing CAS receipt. Never
+                    # let a junction spelling bypass a concurrent active write.
+                    candidate._initial_absence(named_key)
+                    if named_key != library._state_key(authority):
+                        # Hold the requested spelling even on first run, so
+                        # save's locked joins can issue its own entry receipt.
+                        candidate._observe_path(named_key)
+                    write_path = authority
+                    named_paths = (path,)
+            key = library._state_key(write_path) if write_path else None
+            known = library._saved_generations.get(key)
+            staged = library
+            try:
+                try:
+                    if path:
+                        if restore is not None:
+                            candidate.save(path, operation.domains, restore=True)
+                        elif export and os.path.normcase(write_path) != os.path.normcase(authority or ""):
+                            candidate.save(path, operation.domains, export=True, active_path=authority)
+                        else:
+                            candidate.save(write_path, operation.domains, named_paths=named_paths)
+                    else:
+                        staged = candidate
+                    operation.path = path
+                finally:
+                    if path:
+                        # A save wrapper can interrupt after the real CAS returned.
+                        # A losing CAS leaves its token unchanged and publishes nothing.
+                        if candidate._saved_generations.get(key) != known:
+                            staged = candidate
+            finally:
+                try:
+                    # Disk is the commit point. Finish the swap on ANY exception,
+                    # including a fault while selecting the committed candidate.
+                    if staged is candidate:
+                        candidate._merge_evidence(library)
+                    library._publication = staged._publication
+                    if staged is candidate:
+                        library._retained_disk_error = None
+                    if restore is not None and staged is candidate:
+                        library.mu, library.kappa = candidate.mu, candidate.kappa
+                        library.k_permutations = candidate.k_permutations
+                finally:
+                    # A finite fault can hit token bookkeeping or the swap itself.
+                    # save() finalizes its durable receipt on ANY exception. Use
+                    # that receipt to finish publication without I/O or healing
+                    # on a losing CAS (whose token is unchanged).
+                    if (path and candidate._saved_generations.get(key) != known
+                            and library._publication is not candidate._publication):
+                        candidate._merge_evidence(library)
+                        library._publication = candidate._publication
+                        library._retained_disk_error = None
+        return operation
+    except BaseException:
+        # The swap's finally can itself fail, including a second finite fault.
+        # Never infer publication from a receipt: reread the durable authority.
+        if authority:
+            try:
+                library.reconcile_from_disk(authority)
+            finally:
+                library.reconcile_from_disk(authority)
+        raise
+
+
+def _committed_reply(operation: _Operation, name: str, entry: Any, payload: dict[str, Any]) -> str:
+    """Reaffirm only the revision that actually committed, including at reply time."""
+    library = operation.library
+    try:
+        result = None
+        try:
+            with _commit_lock, library._lock:
+                library.refresh_from_disk(operation.path)
+                view = library.snapshot()
+                if (library is _library and view._publication is operation.staged._publication
+                        and entry.superseded_by is None and view._disk_error is None):
+                    with library.saved_current(operation.path):
+                        if entry.entry_id in view.loaded_unverified:
+                            result = _blocked_reply(
+                                name, {**payload, "generation_used": view._generation},
+                                "Saved evidence was reloaded; revalidate before relying on it.")
+                        else:
+                            result = _guarded_reply(name, lambda: _verdict(
+                                name, entry, {**payload, "generation_used": view._generation}))
+        finally:
+            # The finally covers lock acquisition as well as its body/exit.
+            if operation.path:
+                try:
+                    library.reconcile_from_disk(operation.path)
+                finally:
+                    library.reconcile_from_disk(operation.path)
+        if (result is not None and library is _library and library._publication is view._publication
+                and library._disk_error is None):
+            return result
+        return _superseded_reply(name, operation.staged._generation, entry.entry_id)
+    except (Exception, KeyboardInterrupt) as exc:
+        return _failure_reply(name, exc)
+
+
+def _dom(name: str, library: Library | None = None) -> ConcreteDomain:
+    if library is None:
+        _, library = _read_library()
+    if name not in library.domains:
+        raise ValueError(f"unknown domain {name!r}; loaded: {list(library.domains)}")
+    return library.domains[name]
 
 
 def _j(obj: Any) -> str:
     return json.dumps(obj, indent=2, default=str)
 
 
-def _err(exc: Exception) -> str:
-    return _j({"error": f"{type(exc).__name__}: {exc}"})
+def _err(exc: Exception, operation: str) -> str:
+    return _failure_reply(operation, exc)
+
+
+def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any]:
+    """``reply`` with the G6 envelope of ``entry``'s verdict added (``g6_adapter``: ``checked`` and ``provisional``
+    are ``qualified-draft``, anything else ``blocked-escalated``, never ``verified``). Every field of ``reply`` is kept
+    as it was: the envelope's field names are not among them."""
+    ids = uuid.uuid4().hex[:12]
+    return attach_abstraction_envelope(operation, entry, reply, request_id=ids, run_id=ids)
+
+
+def _evidence_blocked(operation: str, payload: dict[str, Any], message: str) -> dict[str, Any]:
+    """A failed attempt has no entry evidence to reaffirm."""
+    try:
+        reply = _verdict(operation, None, payload)
+        reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED, "message": message}
+        reply.setdefault("new_entry", None)
+        return reply
+    except (Exception, KeyboardInterrupt):
+        return _MINIMAL_BLOCKED.get(operation, _MINIMAL_BLOCKED["tighten_abstraction"])
+
+
+def _tightening_blocked(payload: dict[str, Any], message: str) -> dict[str, Any]:
+    return _evidence_blocked("tighten_abstraction", payload, message)
+
+
+# Construct at module load, independently of the full verdict builder. The
+# exception path only selects a serialization-safe literal. Shutdown exceptions
+# deliberately propagate: neither boundary catches BaseException.
+_MINIMAL_BLOCKED = {
+    name: {
+        "request_id": "abstraction-fallback", "run_id": "abstraction-fallback",
+        "completion_state": "blocked-escalated", "reliability_status": "red",
+        "warning_card": {"code": NOT_TIGHTENED, "message": "Evidence unavailable; revalidate before use.",
+                         "module_status": ""},
+        "evidence": {"source": "g6.abstraction.library", "entry_id": None, "module_status": ""},
+        "verification_report": {"component": "abstraction", "operation": name, "module_status": ""},
+        "human_review_required": True, "claims_ledger": {}, "grounding_quality": {}, "new_entry": None,
+    }
+    for name in ("evaluate_abstraction", "refine_abstraction", "revalidate", "lift_abstraction",
+                 "tighten_abstraction", "load_dataset", "record_evaluation", "save_state", "load_state",
+                 "describe_domain", "propose_abstraction", "find_counterexamples", "advise_pruning",
+                 "self_debug", "diagnose", "leaderboard", "list_combinators")
+}
+_MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLOCKED.items()}
+
+
+def _exception_text(exc: Exception | KeyboardInterrupt) -> str:
+    """OS diagnostics name only basenames, including two-path failures."""
+    if isinstance(exc, OSError):
+        names = [os.path.basename(os.fsdecode(name)) for name in (exc.filename, exc.filename2) if name]
+        detail = "State file operation failed"
+        if exc.errno is not None:
+            detail += f" (errno {exc.errno})"
+        if names:
+            detail += ": " + ", ".join(repr(name) for name in names)
+        return f"{type(exc).__name__}: {detail}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
+    """Formatting the exception and serializing the refusal can fail too."""
+    if isinstance(exc, (SavedLibraryCorruptError, StatePathDirectoryError)):
+        # Keep the historical diagnostic text, while making the refusal's cause
+        # machine-readable. Never mutate the shared ordinary-refusal fallback.
+        message = "Saved library state cannot be trusted; repair or restore the current state file before retrying."
+        code = LIBRARY_CORRUPT
+        if isinstance(exc, StatePathDirectoryError):
+            code = PATH_REFUSED
+            message = "The state path is a directory; choose a state file path."
+        payload = {"error": f"ValueError: {exc}", "new_entry": None}
+        base = _MINIMAL_BLOCKED[operation]
+        warning = {**base["warning_card"], "code": code, "message": message}
+        fallback = {**base, **payload, "warning_card": warning}
+        try:
+            reply = _evidence_blocked(operation, payload, message)
+            return _j({**reply, **payload, "warning_card": {**reply["warning_card"], **warning}})
+        except (Exception, KeyboardInterrupt):
+            # The cause-specific code and diagnostic survive verdict and
+            # serialization faults as part of the same complete envelope.
+            return json.dumps(fallback)
+    return _guarded_reply(operation, lambda: _evidence_blocked(
+        operation, {"error": _exception_text(exc), "new_entry": None},
+        "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))
+
+
+def _blocked_reply(operation: str, payload: dict[str, Any], message: str) -> str:
+    return _guarded_reply(operation, lambda: _evidence_blocked(operation, payload, message))
+
+
+def _guarded_reply(operation: str, build: Callable[[], dict[str, Any]]) -> str:
+    """One guard covers reply construction AND serialization, including aborts."""
+    fallback = None
+    try:
+        fallback = _MINIMAL_BLOCKED_JSON[operation]
+        try:
+            return _j(build())
+        except (Exception, KeyboardInterrupt):
+            return _MINIMAL_BLOCKED_JSON[operation]
+    except (Exception, KeyboardInterrupt):
+        # The preselected local also survives an interrupt selecting the normal
+        # fallback. Shutdown exceptions deliberately cross both guards.
+        return fallback if fallback is not None else json.dumps(_MINIMAL_BLOCKED[operation])
 
 
 # ---------------------------------------------------------------------- #
@@ -203,8 +854,9 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
     try:
         path = _file_path("load_dataset", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "load_dataset")
     try:
+        operation = _Operation()
         kind = fmt if fmt != "auto" else ("json" if path.endswith(".json") else "csv")
         dom = (ConcreteDomain.from_json if kind == "json"
                else ConcreteDomain.from_csv)(path, objective,
@@ -212,9 +864,9 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
         issues: list[str] = []
         scores = [dom.score(r.objective) for r in dom.records]
         if any(math.isnan(s) or math.isinf(s) for s in scores):
-            return _j({"error": "dataset contains NaN/inf objective values; "
-                                "clean them before loading (axiom A0 demands "
-                                "trustworthy measurements)"})
+            return _guarded_reply("load_dataset", lambda: {
+                "error": "dataset contains NaN/inf objective values; "
+                         "clean them before loading (axiom A0 demands trustworthy measurements)"})
         if max(scores) - min(scores) < 1e-12:
             issues.append("objective is constant: no abstraction can add "
                           "value; check the objective column")
@@ -223,20 +875,24 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
         if dup > 0.5:
             issues.append(f"{dup:.0%} duplicate configurations: replay "
                           f"value estimates will be optimistic")
-        _domains[name] = dom
-        _autosave()
-        return _j({"loaded": name, "issues": issues, **dom.describe()})
+        operation.domains[name] = dom
+        _commit(operation)
+        return _read_reply("load_dataset", lambda view: {
+            "loaded": name, "issues": issues, **_dom(name, view).describe()},
+            snapshot=(operation.library, operation.staged.snapshot()), rebuild=False, path=operation.path)
+    except SupersededEvidenceError as exc:
+        return _failure_reply("load_dataset", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "load_dataset")
 
 
 @_tool()
 def describe_domain(name: str = "domain") -> str:
     """Describe a loaded domain: parameters, trace length, score range."""
     try:
-        return _j(_dom(name).describe())
+        return _read_reply("describe_domain", lambda view: _dom(name, view).describe())
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "describe_domain")
 
 
 @_tool()
@@ -266,13 +922,15 @@ def propose_abstraction(spec_json: str, domain: str = "domain") -> str:
     spec over-claims (lipschitz too small -> bound violations; radius too
     large -> regret risk). Iterate, or evaluate and CEGAR-refine."""
     try:
+        snapshot = _read_library()
         abstraction = from_spec(_decode_json(spec_json))
-        report = run_gate(abstraction, _dom(domain))
-        return _j({"spec": abstraction.spec(), "gate": report.to_dict()})
+        return _read_reply("propose_abstraction", lambda view: {
+            "spec": abstraction.spec(), "gate": run_gate(abstraction, _dom(domain, view)).to_dict()},
+            snapshot=snapshot)
     except (SpecError, ValueError, KeyError, RecursionError, MemoryError) as exc:
         if isinstance(exc, (RecursionError, MemoryError)):
             exc = ValueError("a JSON record exceeds decoder limits")
-        return _err(exc)
+        return _err(exc, "propose_abstraction")
 
 
 @_tool()
@@ -293,15 +951,17 @@ def evaluate_abstraction(spec_json: str, domain: str = "domain",
 
     Unsound or degenerate entries have blp_score clamped to <= 0."""
     try:
+        operation = _Operation()
         abstraction = from_spec(_decode_json(spec_json))
-        entry = _library.evaluate(abstraction, _dom(domain),
-                                  budget=budget, notes=notes)
-        _autosave()
-        return _j(entry.to_dict())
+        entry = operation.evaluate(abstraction, operation.domains[domain], budget=budget, notes=notes)
+        _commit(operation)
+        return _committed_reply(operation, "evaluate_abstraction", entry, entry.to_dict())
+    except SupersededEvidenceError as exc:
+        return _failure_reply("evaluate_abstraction", exc)
     except (SpecError, ValueError, KeyError, RecursionError, MemoryError) as exc:
         if isinstance(exc, (RecursionError, MemoryError)):
             exc = ValueError("a JSON record exceeds decoder limits")
-        return _err(exc)
+        return _err(exc, "evaluate_abstraction")
 
 
 @_tool()
@@ -310,12 +970,14 @@ def find_counterexamples(entry_id: str, budget: int | None = None) -> str:
     violations, replay regrets) and precision counterexamples (sound but
     uselessly coarse cells)."""
     try:
-        entry = _library.get(entry_id)
-        rep = _find_cexs(_library.instantiate(entry_id),
-                         _dom(entry.domain_name), budget=budget)
-        return _j({"entry_id": entry_id, **rep.to_dict()})
+        def build(view):
+            entry = view.get(entry_id)
+            rep = _find_cexs(view.instantiate(entry_id), _dom(entry.domain_name, view), budget=budget)
+            return {"entry_id": entry_id, **rep.to_dict()}
+
+        return _read_reply("find_counterexamples", build)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "find_counterexamples")
 
 
 @_tool()
@@ -326,19 +988,22 @@ def refine_abstraction(entry_id: str, max_iterations: int = 5,
     is re-evaluated as a new entry with parent=entry_id, so refinement's MDL
     trade-off is visible on the leaderboard."""
     try:
-        entry = _library.get(entry_id)
-        dom = _dom(entry.domain_name)
-        result = refine_until(_library.instantiate(entry_id), dom,
+        operation = _Operation()
+        entry = operation.staged.get(entry_id)
+        dom = operation.domains[entry.domain_name]
+        result = refine_until(operation.staged.instantiate(entry_id), dom,
                               max_iterations=max_iterations, budget=budget)
-        new_entry = _library.evaluate(from_spec(result.spec_after), dom,
+        new_entry = operation.evaluate(from_spec(result.spec_after), dom,
                                       budget=budget, parent=entry_id,
                                       notes="CEGAR-refined",
-                                      supersedes=entry_id)
-        _autosave()
-        return _j({"refinement": result.to_dict(),
-                   "new_entry": new_entry.to_dict()})
+                                      supersedes=entry_id, expected_successor=entry.superseded_by)
+        _commit(operation)
+        return _committed_reply(operation, "refine_abstraction", new_entry,
+                                {"refinement": result.to_dict(), "new_entry": new_entry.to_dict()})
+    except SupersededEvidenceError as exc:
+        return _failure_reply("refine_abstraction", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "refine_abstraction")
 
 
 @_tool()
@@ -350,10 +1015,18 @@ def leaderboard(domain: str | None = None,
     revalidation); pass include_superseded=True for full provenance. Also
     lists combinator kinds checked on >= 2 domains (promotion rule) and
     per-domain selection pressure (the Bonferroni k)."""
-    return _j({"leaderboard": _library.leaderboard(
-                   domain, include_superseded=include_superseded),
-               "promotable_kinds": _library.promotable(),
-               "selection_pressure": _library.selection_pressure()})
+    try:
+        library, view = _read_library()
+
+        def build(snapshot):
+            return {"leaderboard": library.leaderboard(
+                        domain, include_superseded=include_superseded, _publication=snapshot._publication),
+                    "promotable_kinds": snapshot.promotable(),
+                    "selection_pressure": snapshot.selection_pressure()}
+
+        return _read_reply("leaderboard", build, snapshot=(library, view))
+    except Exception as exc:
+        return _err(exc, "leaderboard")
 
 
 @_tool()
@@ -379,13 +1052,18 @@ def advise_pruning(entry_id: str, candidates_json: str,
         incumbent: current best score (higher-better); defaults to trace best.
     """
     try:
-        entry = _library.get(entry_id)
-        result = _advise(_library, entry_id, _dom(entry.domain_name),
-                         _decode_json(candidates_json), incumbent)
-        result.pop("may_prune", None)
-        return _j(result)
+        snapshot = _read_library()
+        candidates = _decode_json(candidates_json)
+
+        def build(view):
+            entry = view.get(entry_id)
+            result = _advise(view, entry_id, _dom(entry.domain_name, view), candidates, incumbent)
+            result.pop("may_prune", None)
+            return result
+
+        return _read_reply("advise_pruning", build, snapshot=snapshot)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "advise_pruning")
 
 
 @_tool()
@@ -396,16 +1074,31 @@ def record_evaluation(domain: str, config_json: str, objective: float) -> str:
     measurement. Staleness of existing entries is reported so the agent
     knows when revalidation is due."""
     try:
-        dom = _dom(domain)
-        rec = dom.append(_decode_json(config_json), objective)
-        _autosave()
-        stale = [e.entry_id for e in _library.entries.values()
-                 if e.domain_name == domain and e.staleness(dom) > STALE_WARN]
-        return _j({"recorded_index": rec.index,
-                   "n_records": len(dom.records),
-                   "entries_now_stale": stale})
+        config = _decode_json(config_json)
+
+        def prepare(operation):
+            source = operation.domains[domain]
+            dom = deepcopy(source)
+            dom._trace_origin = getattr(source, "_trace_origin", source)
+            dom.append(config, objective)
+            operation.domains[domain] = dom
+            operation.trace_update = source, dom
+
+        operation = _commit(prepare=prepare)
+
+        def build(view):
+            dom = view.domains[domain]
+            rec = dom.records[-1]
+            stale = [e.entry_id for e in view.entries.values()
+                     if e.domain_name == domain and e.staleness(dom) > STALE_WARN]
+            return {"recorded_index": rec.index, "n_records": len(dom.records), "entries_now_stale": stale}
+
+        return _read_reply("record_evaluation", build,
+                           snapshot=(operation.library, operation.staged.snapshot()), rebuild=False, path=operation.path)
+    except SupersededEvidenceError as exc:
+        return _failure_reply("record_evaluation", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "record_evaluation")
 
 
 @_tool()
@@ -414,15 +1107,20 @@ def revalidate(entry_id: str, budget: int | None = None) -> str:
     staleness and for self-consistency findings). Produces a fresh entry
     with parent=entry_id; the old entry remains for provenance."""
     try:
-        entry = _library.get(entry_id)
-        fresh = _library.evaluate(from_spec(entry.spec),
-                                  _dom(entry.domain_name), budget=budget,
-                                  parent=entry_id, notes="revalidation",
-                                  force=True, supersedes=entry_id)
-        _autosave()
-        return _j({"revalidated": entry_id, "new_entry": fresh.to_dict()})
+        operation = _Operation()
+        entry = operation.staged.get(entry_id)
+        dom = operation.domains[entry.domain_name]
+        fresh = operation.evaluate(from_spec(entry.spec), dom, budget=budget,
+                                 parent=entry_id, notes="revalidation",
+                                 force=True, supersedes=entry_id,
+                                 expected_successor=entry.superseded_by)
+        _commit(operation)
+        return _committed_reply(operation, "revalidate", fresh,
+                                {"revalidated": entry_id, "new_entry": fresh.to_dict()})
+    except SupersededEvidenceError as exc:
+        return _failure_reply("revalidate", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "revalidate")
 
 
 @_tool()
@@ -434,20 +1132,24 @@ def lift_abstraction(entry_id: str, domain: str | None = None) -> str:
     domain-specific mechanisms. The tower stays grounded: meta objectives
     are recorded level-0 scores (Proposition 4)."""
     try:
+        operation = _Operation()
         from .lift import lift as _lift, liftable
-        base = _library.instantiate(entry_id)
+        base = operation.staged.instantiate(entry_id)
         if not liftable(base):
-            return _j({"error": "mechanism is domain-specific; Lift undefined"})
-        lifted, meta = _lift(base, _library, domain)
-        _domains[meta.name] = meta
-        entry = _library.evaluate(from_spec(lifted.spec()), meta,
+            return _guarded_reply("lift_abstraction", lambda: {
+                "error": "mechanism is domain-specific; Lift undefined"})
+        lifted, meta = _lift(base, operation.staged, domain)
+        entry = operation.evaluate(from_spec(lifted.spec()), meta,
                                   parent=entry_id,
                                   notes="lifted to meta-domain")
-        _autosave()
-        return _j({"meta_domain": meta.describe(),
-                   "lifted_entry": entry.to_dict()})
+        operation.domains[meta.name] = meta
+        _commit(operation)
+        return _committed_reply(operation, "lift_abstraction", entry,
+                                {"meta_domain": meta.describe(), "lifted_entry": entry.to_dict()})
+    except SupersededEvidenceError as exc:
+        return _failure_reply("lift_abstraction", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "lift_abstraction")
 
 
 @_tool()
@@ -462,23 +1164,30 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
     supersedes entry_id. No-op (with explanation) for guidance-only
     mechanisms and a redirect to refine for unsound ones."""
     try:
-        entry = _library.get(entry_id)
-        dom = _dom(entry.domain_name)
-        result = tighten_until(_library.instantiate(entry_id), dom,
+        operation = _Operation()
+        entry = operation.staged.get(entry_id)
+        dom = operation.domains[entry.domain_name]
+        # Keep host exceptions at the facade boundary, while all reads use the
+        # operation's captured view. Failures share the refusal handler below.
+        result = tighten_until(operation.library.instantiate(entry_id, _snapshot=operation.staged), dom,
                                budget=budget, iterations=iterations,
-                               k_permutations=_library.k_permutations)
+                               k_permutations=operation.staged.k_permutations)
         if not result.tightened:
-            return _j({"tightening": result.to_dict(),
-                       "new_entry": None})
-        new_entry = _library.evaluate(from_spec(result.spec_after), dom,
-                                      budget=budget, parent=entry_id,
-                                      notes="tightened", force=True,
-                                      supersedes=entry_id)
-        _autosave()
-        return _j({"tightening": result.to_dict(),
-                   "new_entry": new_entry.to_dict()})
-    except Exception as exc:
-        return _err(exc)
+            return _blocked_reply("tighten_abstraction", {"tightening": result.to_dict(), "new_entry": None},
+                                  "No tighter abstraction was established. Revalidate or refine "
+                                  "the entry before relying on it.")
+        new_entry = operation.evaluate(from_spec(result.spec_after), dom,
+                                         budget=budget, parent=entry_id,
+                                         notes="tightened", force=True,
+                                         supersedes=entry_id,
+                                         expected_successor=entry.superseded_by)
+        _commit(operation)
+        return _committed_reply(operation, "tighten_abstraction", new_entry,
+                                {"tightening": result.to_dict(), "new_entry": new_entry.to_dict()})
+    except (Exception, KeyboardInterrupt) as exc:
+        # Translate once, at this MCP tool boundary. No historical entry may
+        # stand as evidence that the failed attempt established a tightening.
+        return _failure_reply("tighten_abstraction", exc)
 
 
 _SELF_DEBUG_SAFE = ("refine_abstraction", "tighten_abstraction", "revalidate")
@@ -514,7 +1223,8 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
         prev_fp: tuple | None = None
         outcome = "budget_exhausted"
         for rnd in range(max_rounds):
-            diag = _diagnose(_library, _domains).to_dict()
+            _, view = _read_library()
+            diag = _diagnose(view, view.domains).to_dict()
             fp = tuple(sorted((f["code"], f["subject"])
                               for f in diag["findings"]))
             actions: list[dict[str, Any]] = []
@@ -524,7 +1234,7 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
                 eid = args.get("entry_id")
                 if tool not in _SELF_DEBUG_SAFE or not eid:
                     continue
-                if eid in _library.entries and                         _library.entries[eid].superseded_by:
+                if eid in view.entries and view.entries[eid].superseded_by:
                     continue  # already remediated via lineage
                 key = (tool, eid)
                 if key in executed:
@@ -562,16 +1272,17 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
                 outcome = "converged"
                 break
             prev_fp = fp
-        final = _diagnose(_library, _domains).to_dict()
-        _autosave()
-        return _j({"outcome": outcome, "rounds": rounds,
-                   "n_actions": sum(len(r["actions"]) for r in rounds),
-                   "final": {"summary": final["summary"],
-                             "findings": [(f["severity"], f["code"],
-                                           f["subject"])
-                                          for f in final["findings"]]}})
+        def build(view):
+            final = _diagnose(view, view.domains).to_dict()
+            return {"outcome": outcome, "rounds": rounds,
+                    "n_actions": sum(len(r["actions"]) for r in rounds),
+                    "final": {"summary": final["summary"],
+                              "findings": [(f["severity"], f["code"], f["subject"])
+                                           for f in final["findings"]]}}
+
+        return _read_reply("self_debug", build)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "self_debug")
 
 
 @_tool()
@@ -587,26 +1298,34 @@ def diagnose() -> str:
     try), underpowered meta-domains, and low-data domains. summary.healthy
     is False whenever any 'act'-severity finding exists."""
     try:
-        return _j(_diagnose(_library, _domains).to_dict())
+        return _read_reply("diagnose", lambda view: _diagnose(view, view.domains).to_dict())
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "diagnose")
 
 
 @_tool()
 def save_state(path: str) -> str:
-    """Persist the library and all domains to a JSON state file inside
+    """Export the current library and all domains at a new target generation inside
     ABSTRACTION_MCP_DIR. Refused unless the person who runs the server
     allows it (abstraction or abstraction.save_state in G6_MCP_SENSITIVE)."""
     try:
         target = _file_path("save_state", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "save_state")
     try:
-        _library.save(target, _domains)
-        return _j({"saved": path, "n_entries": len(_library.entries),
-                   "n_domains": len(_domains)})
+        authority = _state_path()
+        if authority and _library._entry_relation(target, authority) is None:
+            raise SupersededEvidenceError(
+                "The export target may be the active entry; its folder cannot be confirmed.")
+        operation = _Operation()
+        _commit(operation, target=target, export=True)
+        return _read_reply("save_state", lambda view: {
+            "saved": path, "n_entries": len(view.entries), "n_domains": len(view.domains)},
+            snapshot=(operation.library, operation.staged.snapshot()), rebuild=False, path=target, export=True)
+    except SupersededEvidenceError as exc:
+        return _failure_reply("save_state", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "save_state")
 
 
 @_tool()
@@ -616,17 +1335,40 @@ def load_state(path: str) -> str:
     never authorise pruning until revalidated). Refused unless the person who
     runs the server allows it (abstraction or abstraction.load_state in
     G6_MCP_SENSITIVE)."""
-    global _library, _domains
     try:
         source = _file_path("load_state", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "load_state")
     try:
-        _library, _domains = Library.load(source)
-        return _j({"loaded": path, "n_entries": len(_library.entries),
-                   "domains": list(_domains)})
+        operation = _Operation(load_path=source)
+        operation.defer_load = True
+        # Check corruption and the live spelling floor before ordinary field
+        # validation in Library.load. The commit rechecks the exact decoded
+        # receipt, including a source changed by a public load callback.
+        with open(source, encoding="utf-8") as fh:
+            state = _decode_json(fh.read())
+        with operation.library._lock:
+            try:
+                operation.library._check_saved_state(state, source)
+            except SupersededEvidenceError as exc:
+                active = _state_path()
+                if (state.get("generation", 0) == 0 and operation.library._generation > 0
+                        and active and operation.library._entry_relation(source, active) is True):
+                    # Quarantine the retained live evidence, never reconcile a
+                    # refused import into it or alter its saved tokens.
+                    operation.library._retained_disk_error = str(exc)
+                raise
+        restored = Library.load(source)
+        target = _state_path() or source
+        _commit(operation, target=target, restore=restored)
+        return _read_reply("load_state", lambda view: {
+            "loaded": path, "n_entries": len(view.entries), "domains": list(view.domains)},
+            snapshot=(operation.library, operation.staged), rebuild=False, path=target,
+            pending_load=operation if operation.pending_load is not None else None)
+    except SupersededEvidenceError as exc:
+        return _failure_reply("load_state", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "load_state")
 
 
 def main() -> None:

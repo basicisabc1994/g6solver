@@ -11,6 +11,8 @@ duplicate work. Offline, temp dbs, fake components.
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -203,6 +205,7 @@ def test_a_crash_after_the_run_opened_is_abandoned_and_retried(tmp_path, monkeyp
     with pytest.raises(RuntimeError):
         rig.runtime.step(rig.mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     # The crashed step's lease is gone, so nothing will ever close its run: the next runner abandons it at
     # once, well inside its wall clock (V2a; P0 waited the wall clock out).
     recovered = wrt.Runtime(rig.missions, rig.graph, rig.ledger, rig.caps, invoke=rig.world)
@@ -210,6 +213,8 @@ def test_a_crash_after_the_run_opened_is_abandoned_and_retried(tmp_path, monkeyp
     final = recovered.run(rig.mid)
     assert final["completion_state"] == wc.VERIFIED
     assert [r["state"] for r in rig.ledger.runs(rig.mid, "sum")] == ["abandoned", "closed"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_crash_after_the_claim_fails_the_unit_and_a_retry_claims_it(tmp_path, monkeypatch):
@@ -222,11 +227,14 @@ def test_a_crash_after_the_claim_fails_the_unit_and_a_retry_claims_it(tmp_path, 
     with pytest.raises(RuntimeError):
         rig.runtime.step(rig.mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert {u["key"]: u["status"] for u in rig.graph.units(rig.mid)}["sum"] == "in_progress"
     recovered = wrt.Runtime(rig.missions, rig.graph, rig.ledger, rig.caps, invoke=rig.world, now=_later)
     final = recovered.run(rig.mid)
     assert final["completion_state"] == wc.VERIFIED
     assert [r["state"] for r in rig.ledger.runs(rig.mid, "sum")] == ["abandoned", "closed"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_crash_after_the_run_closed_is_settled_from_the_ledger_with_no_second_attempt(tmp_path, monkeypatch):
@@ -239,7 +247,10 @@ def test_a_crash_after_the_run_closed_is_settled_from_the_ledger_with_no_second_
     with pytest.raises(RuntimeError):
         rig.runtime.step(rig.mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.ledger.runs(rig.mid, "sum")[0]["state"] == "closed"
     final = rig.runtime.run(rig.mid)  # no clock change needed: the ledger already says what happened
     assert final["completion_state"] == wc.VERIFIED
     assert len(rig.ledger.runs(rig.mid, "sum")) == 1
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

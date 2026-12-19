@@ -66,7 +66,13 @@ def capture(monkeypatch):
         return result
 
     monkeypatch.setattr(sf.typed_writer, "append_typed", append)
-    record = SimpleNamespace(project=J, events=lambda **kw: ())
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 1): fu2 repair 2's C2/F1 link a cold decision only to G6's
+    # own read-back record. The stub reader now returns the written events with the boundary's task and run, so
+    # the positive link path stays tested; an unattributed record giving NO link is covered by
+    # tests/harness/test_w2b_p2_fu2_repair2c.py::test_unattributed_cold_route_has_no_link.
+    record = SimpleNamespace(project=J, events=lambda **kw: tuple(SimpleNamespace(
+        event_id=e.result.event_id, kind=e.kind, data=e.data, task=kw.get("task"), run=kw.get("run"))
+        for e in events))
     # R-D13: an explicit empty attachment declaration configures the fixture.
     frame = sf.Frame(EventBoundary(record, H, "c" * 32, J, "repair"), Path.cwd(), H, client="codex", attachments=())
     return frame, events
@@ -526,7 +532,8 @@ def test_t02_record_off_finish_is_missing(bound, monkeypatch):
     ("ContainmentFailure", RuntimeError, {}, "error", "isolation"),
     ("BudgetExhausted", RuntimeError, {}, "refused", "budget"),
     ("TimeoutError", TimeoutError, {}, "timeout", "budget"),
-    ("GeneratorExit", GeneratorExit, {}, "error", "internal"),
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu correction step 2): GeneratorExit is a stop, recorded cancelled/stopped.
+    ("GeneratorExit", GeneratorExit, {}, "cancelled", "stopped"),
     ("RuntimeError", RuntimeError, {}, "error", "internal"),
 ])
 @pytest.mark.parametrize("subclass", [False, True])
@@ -637,7 +644,9 @@ def test_t10_open_reader_preserves_observation(bound, monkeypatch):
     assert seen.snapshot.status == "written" and bound.learning_allowed()
 
 
-def test_t11_occurrence_replay_and_malformed_id(bound):
+def test_t11_occurrence_replay_and_malformed_id(bound, monkeypatch):
+    clock = iter((0, 1, 2, 4))
+    monkeypatch.setattr(module().time, "monotonic", lambda: next(clock, 4))
     hook = {"event": "stop", "occurrence_id": J}
     with bound.entry("stop", H, J, occurrence_id=H) as first:
         one = bound.hook(hook)
@@ -2063,8 +2072,9 @@ def test_control_stops_optional_writes_after_allowance(monkeypatch, cell):
     monkeypatch.setattr(sf, "write", append)
     boundary = SimpleNamespace()
     boundary.write = lambda kind, data: sf.write(boundary, kind, data)
-    with component_process.window(1.0):
+    with component_process.window(1.0), pytest.raises(component_process.ExecutionInterrupted) as expired:
         sf._control(boundary, cell)
+    assert expired.value.stopped is False
     assert starts == [("competence_assessed", 0.0)]
 
 

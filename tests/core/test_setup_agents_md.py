@@ -4,6 +4,8 @@
 replaces only the block. Every test uses a temporary home and ``CODEX_HOME``; nothing reads the person's own."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import argparse
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,7 +48,7 @@ def test_a_yes_writes_the_block_after_showing_it(codex):
     shown = next(i for i, (kind, text) in enumerate(events) if kind == "say" and block in text)
     asked = next(i for i, (kind, text) in enumerate(events) if kind == "ask" and "AGENTS.md" in text)
     assert shown < asked
-    assert instructions.TEXT in block
+    assert instructions.SETUP_TEXT in block   # the CLI is frozen: its block keeps the pre-families text
     assert block.startswith(instructions.AGENTS_BEGIN) and block.endswith(instructions.AGENTS_END)
 
 
@@ -387,7 +389,10 @@ def test_a_temporary_file_that_cannot_be_removed_is_named_and_setup_ends_normall
     assert len(left) == 1
     assert left[0] in " ".join(text for kind, text in events if kind == "say")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     (codex.parent / left[0]).unlink()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_read_only_temporary_file_is_removed(codex, monkeypatch):

@@ -1,0 +1,247 @@
+Adversarial review 2 of claude/050-expose-inert-fu, 2026-12-09
+Range: 65908770aa90c70335691c931a5155442cdb42e8..61dde8351dc1b674a294a455d10422753f5d1356
+
+1. VERDICT
+
+Defects detected: four must-close findings. Eleven new cases fail on the
+named 61dde835 production snapshot; 26 new controls pass. Two findings also
+fail on 65908770. The exact staged-publication and disk-CAS refusal traces
+for the other two findings do not apply to that older implementation; their
+tests explicitly skip there. No finding is based on source inspection alone.
+
+Intent: publish only current evaluated evidence through existing MCP tools;
+preserve durable lineage between independent writers; stage replacements
+until a single fresh commit; retain a complete blocked reply when failure
+formatting is interrupted; preserve solver/door behavior and shutdown semantics.
+
+Risk/check map: independent-writer freshness -> FU2-1; interrupted publication
+-> FU2-2; cache evidence on replacement domains -> FU2-3; fallback formatting
+-> FU2-4; disk contention/crash/generations/rename failures, trace growth and
+individual envelope dependencies -> test_controls.py; surface, solver, door
+and previous race behavior -> unchanged prior-review/core regression suites.
+
+Rerun all new tests:
+  python tests/_review_exposefu2/run_snapshot.py 61dde835
+
+Rerun baseline applicability for the finding nodes:
+  python tests/_review_exposefu2/run_snapshot.py 65908770 -k "test_disk_successor_between_save_and_live_publication_invalidates_reply or test_same_length_domain_replacement_does_not_reaffirm_cached_evidence or test_two_interrupts_while_reporting_real_stale_refusal or test_interrupt_during_live_publication_keeps_durable_and_live_state_consistent"
+
+The runner git-archives the named revision, sets PYTHONPATH to snapshot/src,
+and copies only this review's Python files into that snapshot. It logs the
+full SHA, pytest command, cwd and output. Final new-suite head result:
+result_61dde835.txt, 11 failed, 26 passed (18.53s). Baseline finding nodes:
+result_65908770.txt, 2 failed, 10 skipped, 25 deselected (3.39s).
+
+Combined regression command (prior cases are evidence, not review output):
+  python tests/_review_exposefu2/run_snapshot.py 61dde835 tests/_review_exposer1/test_review.py tests/_review_exposer1/test_surface.py tests/_review_exposer2/test_review.py tests/_review_exposer3/test_review.py tests/_review_exposer4/test_review.py tests/_review_exposefu1/test_review.py tests/core/test_expose_inert_fu_repair1.py tests/core/test_expose_inert_fu_repair2.py tests/core/test_expose_inert_repair3.py -k "not retired_detector_is_not_still_advertised_in_component_contract"
+
+Recorded combined result: result_head_all.txt, 9 failed, 306 passed,
+4 skipped, 1 deselected (93.49s). All 280 runnable prior-review/core cases
+passed. This run preceded adding the record_evaluation/load_state variants
+of FU2-4 and renaming that test accurately; the final new-suite run includes
+both added failures. Its only other subsequent control changes validate
+Library.load's malformed generations and exercise the older adapter fallback.
+The previous controls still pass. No production or prior-test files changed.
+
+An exploratory whole-new-suite baseline run (result_baseline_final.txt) also
+records repaired behavior: old stale-process save, fresh pre-read append,
+and failure-formatting controls fail there. These are not additional head
+findings. The final baseline command above isolates applicability for the
+four reported findings.
+
+2. FINDINGS
+
+All node names below have prefix tests/_review_exposefu2/test_review.py::.
+Production line numbers refer to 61dde835.
+
+FU2-1. A later durable successor is missed before live publication/reply.
+P1, MUST-CLOSE under the reply-time freshness ruling.
+
+Node: test_disk_successor_between_save_and_live_publication_invalidates_reply
+Failure: test_review.py:113 -> blocked helper :54, expected blocked-escalated,
+actual qualified-draft, evidence entry quotient-002.
+Cause: server.py:254 completes staged.save before :259 publishes local
+state; library.py:338-358 releases the file lock on returning from save.
+server.py:272-277 reaffirms only instance-local generation and successor,
+without noticing the now-newer durable generation/lineage.
+
+The hook runs AFTER the real save and BEFORE save returns to A's publication
+step. Server B independently loads that real file, then real MCP revalidate
+supersedes A's saved child 002 with child 003 and saves it. A then publishes
+its older staged library and returns qualified-draft evidence for 002.
+Real Library.load confirms 002 -> 003 on disk; A's live 002 still has no
+successor. The newer file bytes remain intact: this finding is a stale local
+publication/reaffirmation, not another stale overwrite of the saved file.
+No evaluator results or persistence operations are faked. The scheduling
+hook wraps Library.save; both MCP servers, evaluations, locks and renames
+are real. Two instances share one process; a separate real-process control
+tests stale-save exclusion, not this particular timing gap.
+65908770: FAILS at the same line with qualified-draft. Its live publication
+precedes its save, so baseline establishes the reply defect, not repair 2's
+new ordering of durable versus live publication.
+
+FU2-2. An interrupted commit leaves mixed live/durable publication state.
+P1, MUST-CLOSE.
+
+Node: test_interrupt_during_live_publication_keeps_durable_and_live_state_consistent
+Failure: test_review.py:217, live["library"] != durable["library"]. Live
+counter and evals_per_domain[toy] remain 1; disk has counter 2 and eval count 2.
+Cause: server.py:254 durably commits, then :257-259 individually assigns
+entries, counter, counters, flags, generation and saved tokens without an
+interruption-safe finalization of that live publication.
+
+Python trace fault injection delivers ONE KeyboardInterrupt at the actual
+production setattr line for _counter, immediately after entries has already
+been assigned. The operation returns the complete blocked NOT_TIGHTENED
+envelope. Both real local locks can subsequently be acquired by another
+thread, so this is not a lock-leak allegation. The real state file has
+committed the new child and revision while the live library already has the
+new entries but retains its old counter, selection pressure, generation and
+saved-generation token. This is a mixed commit, neither a rollback nor a
+completed publication. The test accepts either a coherent completed commit
+or a coherent unchanged state; it rejects their mixture.
+65908770: NOT APPLICABLE, explicitly skipped: no staged durable/live commit
+loop exists there. No claim of an equivalent baseline trace is made.
+
+FU2-3. Same-length domain replacement reuses unsound old evidence.
+P1, MUST-CLOSE; inherited, not introduced by repair 2.
+
+Node: test_same_length_domain_replacement_does_not_reaffirm_cached_evidence
+Failure: test_review.py:241, expected blocked-escalated, actual qualified-draft.
+Cause: library.py:210-213 treats spec hash + domain NAME + trace LENGTH as
+unchanged evidence. server.py:392-394 replaces a same-name domain without
+invalidating that cache; server.py:466-469 commits/reaffirms its returned entry.
+
+A real MCP load_dataset replaces toy's 40 rows with 40 rows whose last row
+is x=.05, score=100. A subsequent evaluate_abstraction with the original
+spec returns the original positive entry and evidence. Independently, real
+MCP revalidate of that spec on the current trace returns status=rejected
+(asserted at test_review.py:240). Thus the problem is not merely accepting
+old timestamps: the cached positive evidence disagrees with current real
+evaluation. Both operations start after replacement has completely committed;
+the in-flight domain-identity/generation guard cannot detect this cache reuse.
+65908770: FAILS at the same :241 assertion with qualified-draft.
+
+FU2-4. Most stale-refusal tool boundaries lose their fallback on a second abort.
+P2, MUST-CLOSE under the stated envelope guarantee.
+
+Nodes: test_two_interrupts_while_reporting_real_stale_refusal[OP], where OP is
+  revalidate, refine_abstraction, evaluate_abstraction, lift_abstraction,
+  load_dataset, record_evaluation, save_state, load_state.
+Failure for all eight: test_review.py:180 -> blocked helper :53,
+observed {"escaped": "KeyboardInterrupt", "message": "second interrupt serializing fallback"}.
+That dictionary is a test sentinel; no production envelope reaches the caller.
+Cause: server.py:397, :471, :513, :591, :613-615, :643, :809 and :832 call
+_j(_evidence_blocked(...)) inside exception suites without _failure_reply's
+outer protection. _evidence_blocked protects construction, not serialization.
+
+For seven variants an independent real MCP writer advances the shared file,
+so the stale instance encounters the genuine disk CAS refusal. The load_state
+variant uses a nested real MCP restore between read and commit, causing the
+outer restore to encounter a genuine library-identity freshness refusal.
+The full adapter builder raises a first KeyboardInterrupt; repair 2 handles
+it and produces a fallback dict. A second KeyboardInterrupt in _j while
+serializing that blocked dict escapes the tool's exception suite. The test
+confirms both injections actually occurred and the state file is unchanged.
+No full envelope fields, request_id or run_id reach the client.
+The exact same two-fault case for tighten_abstraction PASSES because it uses
+_failure_reply and returns the precomputed serialized blocked envelope.
+65908770: NOT APPLICABLE for this staged/disk-CAS trace, explicitly skipped.
+No claim is made that its other exception handlers were interruption-safe.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Ordinary server writers now stage entry/domain changes and route publication
+through _commit. _autoload and explicit load_state route restoration through
+that point, and identity invalidation passes the prior ABA regression.
+Library.evaluate's normal publish=True remains a Python library API; MCP uses
+publish=False to keep its changes private. No new MCP-reachable direct write
+outside _commit was reproduced. The live publication sequence itself is not
+interruption-atomic (FU2-2), and independent saved lineage is missed between
+save and reaffirmation (FU2-1). Same-length replacement also permits old cached
+evidence to be freshly reaffirmed (FU2-3). Reentrant MCP record_evaluation
+started at the autosave notification really commits; the outer revalidation
+refuses its now-old evidence in the tested control. It does not bypass saving
+because of the notification ContextVar. Prior lift/replace/successor races pass.
+
+(b) A real Python subprocess loads an older saved lineage, waits while MCP
+commits a newer child, then evaluates and attempts save: its CAS refuses and
+the newer file bytes survive. A separate subprocess holds the actual Windows
+file lock: MCP refuses without publishing; os._exit while holding it releases
+the OS lock, and a retry then succeeds despite the persistent .lock file.
+Malformed generations (-1, true, "1", null, []) refuse both loading and saving;
+a backwards disk generation (1 -> 0) refuses the stale server's save. Legacy
+no-generation load and migration pass the unchanged core repair test.
+Injected unwritable-lock and pre-rename PermissionErrors preserve file bytes,
+entries and generation; failed rename cleans its temp file. This permission
+test models an unwritable lock, not an actual ACL experiment. Real normal
+Windows renames and process CAS execute; arbitrary crashes during rename,
+power-loss durability and hard-link/path-alias behavior are not established.
+FU2-1/FU2-2 are the remaining disk/live consistency gaps, not failures of the
+tested stale-file CAS comparison itself.
+
+(c) A sound append completed before revalidation's first evaluation read is
+accepted and yields trace_len=41. Another writer's real MCP append after that
+evaluation read makes work refuse without publishing a new successor. A
+post-commit notification append also makes the old reply refuse. The prior
+direct-append and fresh-read cases pass. Cross-thread append during the real
+evaluator is serialized by the library lock, rather than ignored; tested
+post-evaluation ordering covers its stale-publication edge. No operation-owned
+append was reproduced as causing a false stale refusal. No blanket claim is
+made about unversioned arbitrary host mutations.
+
+(d) The tightening failure boundary passes Exception/KeyboardInterrupt faults
+in exception stringification, UUID creation, adapter entry, full builder,
+adapter fallback creation and final serialization; the two-interrupt case
+also passes for tightening. It returns ids, warning card, completion_state
+and empty evidence, and releases the local locks. Prior SystemExit,
+GeneratorExit and custom BaseException propagation checks pass. Eight other
+stale-refusal boundaries still escape during fallback serialization (FU2-4).
+The commit interrupt returns the correct blocked reply and releases locks
+but leaves mixed generations/publication state (FU2-2). These are deterministic
+Python fault injections, not actual Ctrl-C delivery or exhaustive bytecode
+interrupt coverage.
+
+(e) All 280 runnable unchanged prior-review/core cases passed in the combined
+run, including review 1's lead-restated lift test, solver answer selection and
+capping, door/provenance recursion, file refusal, CAS and previous abort cases.
+The certificate-bound door remains untouched. The named certificate-reissue
+test was deselected exactly as directed; it is not a finding. Four existing
+dependency skips remain, detailed below. No new tool name was added.
+
+4. UNREPRODUCED SUSPICIONS / EVIDENCE LIMITS
+
+An externally rolled-back file that reuses an equal integer generation but
+different content could evade a generation-only CAS (ABA). This was not
+established via supported MCP writers, which increment saved generations;
+it is a suspicion, not a finding. File deletion/recreation and aliasing of
+the lock path were not given adversarial multi-process timing tests.
+Concurrent load_state of a file that another process replaces between read
+and restore was not established as an unsafe MCP verdict. A later save is
+still subject to disk CAS; no lost update is alleged from reading alone.
+Arbitrary raw host-object mutation, an interrupt on every individual Python
+instruction, infinite/repeated OS interrupts and power loss were not tested.
+No failed test from these suspicions is counted in the verdict.
+
+5. TESTS THE SANDBOX STOPPED
+
+None of the new tests or selected runnable regression cases was stopped by
+the sandbox. The runner uses ordinary worktree-local temp fixtures, disables
+only pytest's built-in tmpdir plugin, and leaves permission settings unchanged.
+Actual subprocess creation, state-file writes, Windows locking and crash
+release ran successfully. Every new test is retained in this directory.
+
+The four unchanged regression skips are installed FastMCP 3.4.2 limitations:
+  tests/_review_exposer1/test_review.py:137, two get_tools consent cases;
+  tests/_review_exposer2/test_review.py:225, get_tools label-capping case;
+  tests/_review_exposer3/test_review.py:197, corpus/get_tools case.
+They are dependency-version skips, not production findings or sandbox stops.
+
+All writes are under tests/_review_exposefu2/, including archived production,
+test homes and logs. G6_DISABLE_LLM=1; G6_CLAUDE/G6_CODEX point to absent paths.
+No models, network, codex/claude programs, commits or subagents were used.
+Process deviation: initial harness-mandated skill discovery read two SKILL.md
+instruction files in the installed real .codex skill/plugin directories before
+applying the task's stricter no-real-.codex rule. No user settings, credentials,
+real .claude content or other real .codex files were read or written. All later
+review file operations were confined to the worktree.

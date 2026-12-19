@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Literal
 
@@ -122,12 +123,23 @@ def _imports(text: str) -> tuple[list[tuple[str, int, int]], list[tuple[int, int
     return static, dynamic
 
 
-def build(store: ProjectStore, generation: int, *, clock: Callable[[], datetime] = engine._utc) -> dict[str, Any]:
+def build(store: ProjectStore, generation: int, *, clock: Callable[[], datetime] = engine._utc,
+          acc: Access | None = None, origins: set[str] | None = None) -> dict[str, Any]:
     """Extract and keep the graph of ``generation``: containment from Markdown headings, imports from Python import
     statements. Returns counts and what it could not read. Only a source that may be used at this time is read (the
     registry's one predicate, with the time); it is asked again before every file and once more before the graph is
     kept, and a source that stopped being usable meanwhile leaves no node and no edge."""
     registrations = {r.id: r for r in store.registrations() if may_use(r, clock()) == ""}
+
+    def check_sharing():
+        # A scoped partial graph must never be cached as the generation's complete graph.
+        if acc is not None and any((acc.sources is not None and rid not in acc.sources)
+                                   or not engine.shared_with(acc, rid) for rid in registrations):
+            raise Refused(GRAPH, "the graph build cannot complete with this destination's current access")
+
+    check_sharing()
+    if origins is not None:
+        origins.update(registrations)
     nodes: dict[str, Node] = {}
     edges: dict[str, Edge] = {}
     unknown = unread = 0
@@ -135,12 +147,14 @@ def build(store: ProjectStore, generation: int, *, clock: Callable[[], datetime]
     members = [m for m in store.members(generation) if m.registration_id in registrations and m.passage_ids]
     modules = {(m.registration_id, m.relative[:-3].replace("/", ".")): m for m in members if m.relative.endswith(".py")}
     for member in members:
+        check_sharing()
         if member.registration_id in stopped:
             continue
         if may_use(store.registration(member.registration_id), clock()):   # a stop stops: asked before every file
             stopped.add(member.registration_id)
             continue
         document, _ = engine._reread(store.binding, registrations[member.registration_id], member)
+        check_sharing()
         if document is None:
             unread += 1
             continue
@@ -190,31 +204,50 @@ def build(store: ProjectStore, generation: int, *, clock: Callable[[], datetime]
     stopped |= {rid for rid in registrations if may_use(store.registration(rid), clock())}   # and before it is kept
     nodes = {key: node for key, node in nodes.items() if node.registration_id not in stopped}
     edges = {key: edge for key, edge in edges.items() if edge.subject in nodes and edge.object in nodes}
-    store.put_graph(generation, [n.model_dump_json() for n in nodes.values()],
-                    [(e.id, e.subject, e.object, e.relation, e.model_dump_json()) for e in edges.values()])
-    for registration_id in sorted({n.registration_id for n in nodes.values()}):
-        store.depend(Dependent(kind="graph_edge", ident=f"graph-g{generation}", registration_id=registration_id,
-                               passage_ids=tuple(sorted({e.passage_id for e in edges.values()
-                                                         if nodes[e.subject].registration_id == registration_id}))[:2000],
-                               generation=generation))
+    node_rows, edge_rows, dependents = [], [], []
+
+    def checked_rows():
+        # Runs inside put_graph's BEGIN IMMEDIATE, through the graph and dependency writes and commit.
+        check_sharing()
+        stopped.update(rid for rid in registrations if may_use(store.registration(rid), clock()))
+        for key in [key for key, node in nodes.items() if node.registration_id in stopped]:
+            del nodes[key]
+        for key in [key for key, edge in edges.items() if edge.subject not in nodes or edge.object not in nodes]:
+            del edges[key]
+        node_rows[:] = [n.model_dump_json() for n in nodes.values()]
+        edge_rows[:] = [(e.id, e.subject, e.object, e.relation, e.model_dump_json()) for e in edges.values()]
+        dependents[:] = [Dependent(
+            kind="graph_edge", ident=f"graph-g{generation}", registration_id=rid,
+            passage_ids=tuple(sorted({e.passage_id for e in edges.values()
+                                      if nodes[e.subject].registration_id == rid}))[:2000], generation=generation)
+            for rid in sorted({n.registration_id for n in nodes.values()})]
+
+    with store._checked(check_sharing, sharing=True) if acc is not None and not acc.local else nullcontext():
+        store.put_graph(generation, node_rows, edge_rows, check=checked_rows, dependents=dependents)
     return {"generation": generation, "nodes": len(nodes), "edges": len(edges), "dynamic_imports_unknown": unknown,
             "files_not_read": unread, "extractor": EXTRACTOR}
 
 
-def ensure(store: ProjectStore) -> None:
+def ensure(store: ProjectStore, *, acc: Access | None = None) -> frozenset[str]:
     """Build the graph of the published generation when none is kept for it (after a new generation, or a
     deletion). The graph is derived data on this machine; what a traversal returns is decided by its own scope."""
     generation = store.published()
+    origins: set[str] = set()
     if generation is not None and store.graph(generation.number)[0] is None:
-        build(store, generation.number)
+        build(store, generation.number, acc=acc, origins=origins)
+    return frozenset(origins)
 
 
 def _witness_holds(acc: Access, store: ProjectStore, edge: Edge, members: dict[str, Any], registrations: dict,
-                   documents: dict) -> bool:
+                   documents: dict, clock: Callable[[], datetime] = engine._utc) -> bool:
     member = members.get(edge.passage_id)
     if member is None:
         return False
     if member.uri not in documents:
+        # a source withdrawn while the traversal runs is not opened again (asked before every file it reads)
+        if may_use(store.registration(member.registration_id), clock()) \
+                or not engine.shared_with(acc, member.registration_id):
+            return False
         documents[member.uri], _ = engine._reread(acc.binding, registrations[member.registration_id], member)
         if documents[member.uri] is None:
             store.changed(member.registration_id, member.uri)
@@ -236,12 +269,12 @@ def traverse(acc: Access, start: str, relation: str, *, max_hops: int = 3, max_p
     report = BackendReport(backend="graph", route="relations", state="unavailable",
                            reason="not_published: nothing is indexed for this project yet")
     if generation is None:
-        return SearchResponse(request=request, generation=None, backends=(report,), payload={"kind": "path", "paths": []}), ()
+        return SearchResponse(request=request, generation=None, backends=(report,), payload={"kind": "path", "paths": []}), engine._Origins()
     raw_nodes, raw_edges = store.graph(generation.number)
     if raw_nodes is None:
         report = report.model_copy(update={"reason": f"no graph is built for generation {generation.number}"})
         return SearchResponse(request=request, generation=generation.number, backends=(report,),
-                              payload={"kind": "path", "paths": []}), ()
+                              payload={"kind": "path", "paths": []}), engine._Origins()
     nodes = {n.id: n for n in (Node.model_validate_json(raw) for raw in raw_nodes)}
     edges = [Edge.model_validate_json(raw) for raw in raw_edges]
     registrations = {r.id: r for r in store.registrations()}
@@ -249,6 +282,7 @@ def traverse(acc: Access, start: str, relation: str, *, max_hops: int = 3, max_p
     members_list, _ = store.use(acc, [e.passage_id for e in edges], at=at, generation=generation.number)
     members = {pid: m for m in members_list for pid in m.passage_ids}
     readable = set(engine.scope_of(store, acc, at)[0])   # scope first: only these registrations' nodes exist here
+    origins = set(readable)
 
     def allowed(node: Node) -> bool:
         return node.registration_id in readable
@@ -256,36 +290,43 @@ def traverse(acc: Access, start: str, relation: str, *, max_hops: int = 3, max_p
     documents: dict[str, Any] = {}
     usable = [e for e in edges if e.relation == relation and e.passage_id in members
               and allowed(nodes[e.subject]) and allowed(nodes[e.object])
-              and _witness_holds(acc, store, e, members, registrations, documents)]
-    out_of: dict[str, list[Edge]] = {}
-    for edge in sorted(usable, key=lambda e: e.id):
-        out_of.setdefault(edge.subject, []).append(edge)
-    starts = sorted(n.id for n in nodes.values() if allowed(n) and (n.id == start or n.label == start))
-    paths: list[Path] = []
-    refused = ""
-    frontier = [(node, ()) for node in starts]
-    for _ in range(max_hops):
-        grown = []
-        for node, taken in frontier:
-            for edge in out_of.get(node, []):
-                if any(edge.object in (e.subject, e.object) for e in taken) or edge.object == node:
-                    continue   # a path does not visit a node twice
-                step = (*taken, edge)
-                paths.append(Path(edges=step, endpoints=(step[0].subject, edge.object), status="asserted"))
-                grown.append((edge.object, step))
-        frontier = grown
-        if len(paths) > max_paths:
-            refused = (f"[{GRAPH}] more than {max_paths} paths: narrow the start or lower max_hops; nothing is "
-                       "returned rather than an arbitrary part")
-            break
-    if not refused and frontier and any(out_of.get(node) for node, _ in frontier):
-        truncated = True
-    else:
-        truncated = False
-    _, late = store.use(acc, sorted({e.passage_id for p in paths for e in p.edges}), at=clock(),
-                        generation=generation.number)
+              and _witness_holds(acc, store, e, members, registrations, documents, clock)]
+    def derive():
+        out_of: dict[str, list[Edge]] = {}
+        for edge in sorted(usable, key=lambda e: e.id):
+            out_of.setdefault(edge.subject, []).append(edge)
+        starts = sorted(n.id for n in nodes.values() if allowed(n) and (n.id == start or n.label == start))
+        paths: list[Path] = []
+        refused = ""
+        frontier = [(node, ()) for node in starts]
+        for _ in range(max_hops):
+            grown = []
+            for node, taken in frontier:
+                for edge in out_of.get(node, []):
+                    if any(edge.object in (e.subject, e.object) for e in taken) or edge.object == node:
+                        continue   # a path does not visit a node twice
+                    step = (*taken, edge)
+                    paths.append(Path(edges=step, endpoints=(step[0].subject, edge.object), status="asserted"))
+                    grown.append((edge.object, step))
+            frontier = grown
+            if len(paths) > max_paths:
+                refused = (f"[{GRAPH}] more than {max_paths} paths: narrow the start or lower max_hops; nothing is "
+                           "returned rather than an arbitrary part")
+                break
+        truncated = bool(not refused and frontier and any(out_of.get(node) for node, _ in frontier))
+        return starts, paths, refused, truncated
+
+    starts, paths, refused, truncated = derive()
+    # Keep the late check after path enumeration, including edges counted outside the returned paths.
+    at = clock()
+    _, late = store.use(acc, sorted({e.passage_id for e in usable}), at=at, generation=generation.number)
     gone = {d.passage_id for d in late}
-    kept = [] if refused else [p for p in paths if not any(e.passage_id in gone for e in p.edges)]
+    still_readable = readable & set(engine.scope_of(store, acc, at)[0])
+    if gone or still_readable != readable:
+        readable = still_readable
+        usable = [e for e in usable if e.passage_id not in gone and allowed(nodes[e.subject]) and allowed(nodes[e.object])]
+        starts, paths, refused, truncated = derive()
+    kept = [] if refused else paths
     sources, shown = {}, []
     for path in kept:
         steps = []
@@ -313,7 +354,7 @@ def traverse(acc: Access, start: str, relation: str, *, max_hops: int = 3, max_p
     return (SearchResponse(request=request, generation=generation.number, backends=(report,), payload=payload,
                            authorisation_revisions={rid: registrations[rid].authorisation_revision
                                                     for rid in sorted({s["source"] for p in shown for s in p["edges"]})}),
-            tuple(sources.values()))
+            engine._Origins(sources.values(), origins))
 
 
 __all__ = ["EXTRACTOR", "GRAPH", "MAX_HOPS", "MAX_PATHS", "RELATIONS", "Edge", "Node", "Path", "build", "ensure", "node_id",

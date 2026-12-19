@@ -73,6 +73,8 @@ PLACES: dict[str, tuple[str, str]] = {
     "research/echa/trace.py": ("analysis", "the trace of an ECHA claim"),
     "research/echa/example.py": ("analysis", "a synthetic worked example"),
     "research/echa/__init__.py": ("analysis", "ECHA's exports"),
+    "research/component.py": ("other meaning", "ECHA's research claim rule, not a requirement's status; product doctor "
+                                               "imports scratch cleanup only"),
     "research/mission_bridge/bundle.py": ("analysis", "research behind the mission bridge's own flag"),
     "causal/causal_block.py": ("other meaning", REFUTATION_TEST),
     "causal/envelope.py": ("other meaning", REFUTATION_TEST),
@@ -86,6 +88,7 @@ PLACES: dict[str, tuple[str, str]] = {
     "cognitive_bridge/mixed_methods.py": ("other meaning", REFUTATION_TEST),
     "_allowance/statusline.py": ("other meaning", "a status-line install's note on whether Claude Code support is "
                                                   "established (allowance.CLAUDE_SUPPORT), not evidence for a requirement"),
+    "cli/setup.py": ("other meaning", "the status-line install's Claude Code support note, not evidence for a requirement"),
     "workforce/readiness.py": ("open", "the cognitive state's per-check observations carry a support and refutation "
                                        "pair of their own; routing them through the issuer changes what that state's "
                                        "fields mean (a surface field), so it is listed for the owner, not changed"),

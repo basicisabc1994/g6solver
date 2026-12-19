@@ -19,13 +19,34 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from g6.core.principals import same_principal
+
 from g6.core.adaptation_gate import is_automated
 from g6.core.ledger import LedgerError, ChainLedger
-from g6.metaharness.schema import Profile
+from g6.metaharness.schema import DATA_CAP_BYTES, Profile
 
 VERSION_KINDS = ("initial", "activate", "rollback", "demote")
 APPROVED_KINDS = ("initial", "activate")
 UNAUTHENTICATED = "accepted_by is recorded as given; G6 cannot prove a person gave it"
+
+
+class RetainedRecordTooLarge(LedgerError):
+    """Safe byte counts for a retained record refused before decoding."""
+
+    def __init__(self, measured_bytes: int) -> None:
+        super().__init__("a retained record exceeds the wire byte cap; content withheld")
+        self.measured_bytes = measured_bytes
+        self.cap_bytes = DATA_CAP_BYTES
+
+
+def _check_raw_records(path: Path | None) -> None:
+    """Refuse whole raw rows before opening or reconstructing a retained ledger."""
+    if path is None or not path.exists():
+        return
+    with path.open("rb") as source:
+        for raw in source:
+            if len(raw) > DATA_CAP_BYTES:
+                raise RetainedRecordTooLarge(len(raw))
 
 
 def _versions(seen: Mapping[tuple[str, str], dict]) -> list[dict]:
@@ -71,7 +92,7 @@ def _store_rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str
             problems.append("activate: no decision digest")
         if not who.strip() or is_automated(who):
             problems.append("activate: a person must accept it (no empty or auto: name)")
-        if who.strip().lower() == str(body.get("proposer") or "").strip().lower():
+        if same_principal(who, body.get("proposer")):
             problems.append("activate: the acceptor is the proposer")
     if body["kind"] in ("rollback", "demote"):
         target = body.get("target_version")
@@ -94,6 +115,8 @@ def _store_rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str
 
 class ProfileStore:
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
+        self._workspace = Path(path).parent if path is not None else None
+        _check_raw_records(Path(path) if path is not None else None)
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=_store_rules)
         except (RecursionError, MemoryError):
@@ -167,15 +190,29 @@ class ProfileStore:
 
     def append_version(self, kind: str, profile: Profile, *, at: str, accepted_by: str = "", decision_digest: str = "",
                        proposer: str = "", target_version: int | None = None, ledger_head: str = "",
-                       snapshot: str = "", reason: str = "") -> int:
+                       snapshot: str = "", reason: str = "", project_id: str = "", workflow_digest: str = "") -> int:
+        from g6.core.ledger import digest
+        from g6.metaharness import credit_ledger
+
+        versions = self.versions()
+        number = len(versions)
+        if self._workspace is not None:
+            if kind == "initial" and not versions:
+                credit_ledger.initialize(self._workspace)
+            elif kind == "demote" and versions:
+                # Persist revocation first: store replay and crashes must never resurrect approval credit.
+                activation = digest(_resolve(versions, number - 1))
+                credit_ledger.record(self._workspace, "demotion", activation, {"activation_digest": activation},
+                                     required=True)
         digest_ = self._put_profile(profile)
-        number = len(self.versions())
         body: dict[str, Any] = {"version": number, "kind": kind, "profile_digest": digest_, "at": at,
                                 "accepted_by": accepted_by, "identity": UNAUTHENTICATED if accepted_by else "",
                                 "decision_digest": decision_digest, "proposer": proposer, "ledger_head": ledger_head,
                                 "snapshot": snapshot, "reason": reason}
         if target_version is not None:
             body["target_version"] = target_version
+        if project_id or workflow_digest:
+            body.update(project_id=project_id, workflow_digest=workflow_digest)
         try:
             self._chain.append("version", str(number), body)
         except (RecursionError, MemoryError):
@@ -195,6 +232,8 @@ class RunLedger:
     that proposed a change (``proposed_by``), so another process can approve a decision they led to."""
 
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
+        self._workspace = Path(path).parent if path is not None else None
+        _check_raw_records(Path(path) if path is not None else None)
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=self._rules)
         except (RecursionError, MemoryError):
@@ -242,7 +281,17 @@ class RunLedger:
 
     def append(self, kind: str, ident: str, body: dict) -> str:
         try:
-            return self._chain.append(kind, ident, body)
+            result = self._chain.append(kind, ident, body)
+            if kind == "proposal" and self._workspace is not None:
+                from g6.metaharness import credit_ledger
+
+                try:
+                    content = self._chain.get("candidate", ident)
+                except KeyError:
+                    content = {}  # absent complete proposal content earns no credit
+                credit_ledger.record(self._workspace, "proposal", ident,
+                                     credit_ledger.proposal_record(body, content))
+            return result
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
 
@@ -255,6 +304,10 @@ class RunLedger:
         except KeyError:
             return False
         return True
+
+    def check_raw_records(self) -> None:
+        """Measure complete backing records before retrieval for reconstruction."""
+        _check_raw_records(self._chain.path)
 
     def get(self, kind: str, ident: str) -> dict:
         """One row's body (``KeyError`` when there is none)."""

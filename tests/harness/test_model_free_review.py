@@ -507,4 +507,14 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     assert "probe_notes" not in actual["assessment"]["completion"]
     # W5-2 is additive even when probes are off; compare the historical fields.
     assert actual["assessment"]["completion"].pop("follow_up") == []
+    # LEAD NOTE 2026-12-06: 63c7bd43 the additive scope.selection_audit (the audit's lines with their kinds; the
+    # recorded runs give no loading record), pinned to its exact value and set aside, as W5-2's follow_up is above.
+    assert actual["assessment"]["scope"].pop("selection_audit") == [
+        {"kind": "loading_unknown", "line": "test_calc.py: changed-code loading unknown; not counted"}]
+    # LEAD NOTE 2026-12-07: ec128572 (custody; merged at b06dd638) keeps custody metadata on the derived observation
+    # even with probes off; the recorded stand-in supplies neither value, and the frozen producer omitted both. Every
+    # refusal (G6_E_EVIDENCE_NO_NEGATIVE_CONTROL included), verdict and the whole-reply comparison stay as they were.
+    observed = expected["assessment"]["requirement_evidence"]["observed"]
+    assert len(observed) == 1 and observed[0]["run"] == ["derived"]
+    observed[0].update(custody_receipt="", source_before="")
     assert _timeless(json.dumps(actual, sort_keys=True)) == _timeless(json.dumps(expected, sort_keys=True))

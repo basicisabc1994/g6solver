@@ -1,0 +1,6 @@
+snapshot-*/
+runtime-*/
+temp-*/
+runner-home*/
+*.tar
+__pycache__/

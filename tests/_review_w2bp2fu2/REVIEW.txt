@@ -1,0 +1,214 @@
+Adversarial review 2: W2b part 2 follow-up, after fu repair 2
+Head: 4fee0b008390a8026843b72a1c12a5151f9925bf
+Base: f07e3c20ac5cfb953690b003a09309360a3f123b
+
+1. Verdict
+
+Request changes under the supplied ANY-exception ruling. Two reproduced exception
+coverage gaps remain. Both also fail on the base; neither is newly introduced by
+this diff. Repair 2's final acknowledgement read-back passes the exercised cases,
+including actual disk corruption and byte-for-byte allowance comparisons.
+
+Independent final suite on head: 28 failed, 48 passed (76 cases).
+Same suite on base: 67 failed, 9 passed. The additional 39 base failures are
+9 ordinary deadline classifications and 30 mode acknowledgement checks repaired
+on head. They are regression evidence, not additional findings.
+
+All output is under tests/_review_w2bp2fu2/. Production is imported from git
+archive snapshots of the named revision, with the inherited rig asserting the
+import location. Every test has pytest-timeout's 30-second hard thread timeout;
+each pytest invocation also has a 600-second subprocess bound. No timeout fired.
+Fresh G6_HOME, CODEX_HOME and CLAUDE_CONFIG_DIR are inside the worktree, per run
+and per test. Provider executable paths are absent. The test plugin rejects git
+commit/network commands and provider program execution, and blocks ordinary
+socket connections. No commits, network/model calls, real client-home access,
+optional fan-out or new MCP tool names were used. No production files changed.
+
+2. Findings
+
+All node names below have this prefix:
+  tests/_review_w2bp2fu2/test_adversarial.py::
+
+R2-F1 [P2, must-close under the supplied ANY-exception ruling]: BaseException
+subclasses bypass deadline classification and abort either door.
+
+Representative nodes:
+  test_baseexception_is_classified[exact-interrupt-read-mcp]
+  test_baseexception_is_classified[exact-cancel-read-mcp]
+  test_baseexception_is_classified[exact-cancel-validation-python]
+
+All 24 combinations fail:
+  test_baseexception_is_classified[{before,exact}-{interrupt,cancel}-
+                                 {read,decode,validation}-{mcp,python}]
+The final head/base logs give every exact node name in FAILED lines.
+
+Failure line: test_adversarial.py:92
+  pytest.fail(f"policy {stage} escaped as {type(escaped).__name__}; expected {reason}")
+Example: "policy read escaped as CancelledError; expected deadline".
+
+The test starts the reader's clock at 10, then raises KeyboardInterrupt or
+asyncio.CancelledError from the read, decoder or validator at 10.5 or 11 exactly.
+Both are BaseException subclasses, outside Exception. No deadline classification
+runs; the exception escapes the real scoped Python/MCP operation. The fixture
+uses a real ProjectRecord, typed writer, session accounting and invocation entry;
+evaluation alone is scripted. The test catches the escaping exception itself so
+pytest can retain an ordinary failing node rather than terminating the suite.
+
+Cause at head: src/g6/harness/trained_route.py:106 and :120 catch only Exception.
+The caller at session_frame.py:389 also catches only Exception, and neither
+control.reviewing nor session_frame.reviewing converts these interruptions into
+a classified route. The original failure sites are trained_route.py:98, :110
+and :115. This is an observable gap in the requested total classification,
+not an allowance increase, trained decision, or blocked-read timeout finding.
+
+Base f07e3c20: all 24 nodes FAIL the same way.
+
+Scope caution: session_frame's existing module contract deliberately preserves
+interruptions. This finding applies the user's explicit ANY-exception ruling
+and request to exercise BaseException. Closing it must reconcile that ruling
+with cancellation semantics; this report does not recommend swallowing a stop
+request and continuing work. If the lead explicitly exempts propagated process
+interruptions, this finding becomes that recorded limit, not a code repair.
+
+R2-F2 [P2, must-close]: an ordinary exception while hashing the read policy bytes
+has no deadline/unreadable classification and silently removes mode_route.
+
+Nodes (all four fail):
+  test_policy_digest_exception_is_classified[before-mcp]
+  test_policy_digest_exception_is_classified[before-python]
+  test_policy_digest_exception_is_classified[exact-mcp]
+  test_policy_digest_exception_is_classified[exact-python]
+
+Failure line: test_adversarial.py:127
+  assert route(reply) == dict(router="cold_rule", mode="fast", reason=reason), route(reply)
+Actual: None (assessment has no mode_route).
+
+After real bounded file I/O completes on time, the test injects MemoryError in
+the policy-byte SHA256 operation, setting the same captured clock to 10.5 or
+11. The expected classifications are unreadable and deadline, respectively.
+MemoryError is an ordinary Exception, so this does not depend on the separate
+interruption-semantics question in R2-F1. Both doors return a review reply without
+mode_route. The fallback allowance remains slow; no false training is claimed.
+
+Cause at head: src/g6/harness/trained_route.py:108 hashes raw bytes between the
+two try blocks. Its exception cannot reach failed(). Review.__init__ catches
+it at session_frame.py:389-390, and taken() finds the route still None. This is
+an unguarded stage of the production read() operation. The supplied ruling's
+deadline-first policy failure handling therefore remains incomplete.
+
+Base f07e3c20: all four nodes FAIL with the same missing route.
+
+The hash failure is injected at the local primitive, rather than exhausting
+machine memory. The test establishes consumer behavior if that primitive
+raises; it does not claim to measure the frequency of allocation failures.
+
+3. Answers to (a)-(e)
+
+(a) Ordinary TimeoutError at the last representable float before 11 produces
+unreadable; at 11 and the next float after 11 it produces deadline. A finite
+backward reading produces deadline. All 12 independent stage/boundary cases
+pass. A clock that raises RuntimeError while checking, including again inside
+failed(), or returns an unusable object, produces unreadable (2 passes).
+Repair 2's 32 read/missing-read/decode/validation exception cases also pass,
+on MCP and bound MCP. Total classification is not established: R2-F1 escapes,
+and R2-F2 returns a reply with no classified route. The normal read reasons also
+include missing/invalid/off/stale/etc.; the four outcomes in the question are
+understood as the targeted exception and acknowledgement branches.
+
+(b) All 30 new refusal cases pass across scoped Python and MCP: identity-free
+success; actual old review id; changed session/task/run/phase/invocation;
+different mode or policy digest; invalid schema; duplicate id; session-sequence
+collision; actual truncated/rewritten chain; and read-back raising OSError.
+Each compares serialized Ceilings bytes to SLOW_REVIEW and requires mode_result
+and review_invoked to remain absent. Four actual-disk positive controls train
+for fast/slow on Python/MCP and read the stored mode id back. The fixture
+restores production append_typed; it does not substitute a successful writer.
+Foreign attribution and schema cases inject the view returned by events()
+after a real write; truncation/rewrite cases damage the actual chain file.
+The scope is the review-opening allowance, which starts slow. No claim is made
+about every possible concurrent filesystem mutation or arbitrary live meter.
+
+(c) Fu review 1 and fu repair 1 regressions pass, including real disk candidate,
+policy and calibration digest mutations, policy replacement during admission,
+semantically equal policy bytes with a different hash, prior/foreign/duplicate
+prerequisite records, and unreadable/replaced/truncated records. Captured bytes
+remain the in-flight review's policy; a replacement's admission cannot authorize
+the old capture. The separate object()-record regression passes cold/not_recorded.
+No reproduced regression in repair 1's binding/read-back was found.
+
+(d) All 66 repair-2 tests pass. They exercise production select/_recorded,
+schema validation, scope/budget selection, MCP and compaction. Their memory sink
+stands in for append_typed and the events store; they do not establish actual
+ledger durability. Both bound values are MCP paths, not an independent Python
+door. They cover ordinary Exception subclasses, not BaseException, and omit
+the hashing stage (the two reproduced findings). Their final-mode tests check
+mutated payload/schema/invocation/duplicate/unreadable views, but do not directly
+cover all session/task/run or actual disk truncation/rewrite cases. Those gaps
+are filled by the new tests. They compare allowance bytes meaningfully.
+
+(e) All 772 completed regression executions pass in these selections:
+  - Fu repair 1 + repair 2 + fu review 1 (excluding known bind diagnostic):
+    184 passed, 1 deselected.
+  - Earlier reviews 1-4 + lane repairs and lane memory adaptations:
+    291 passed, 58 skipped, 4 explicit-limit deselections, 26 setup errors.
+  - Signal admission, session frame and MCP reply/integrity:
+    204 passed, 34 binding setup errors, 1 dependency/API failure.
+  - MCP, contract, Python door parity/promotion and review-4 known-follow-up:
+    93 passed.
+The API failure is test_mcp_review_reply.py:171: FastMCP lacks get_tools.
+The exact same test fails on base with the same AttributeError. It is not a
+branch finding. The 58 skips include prohibited commit-dependent git fixtures
+and Windows symlink privilege refusals. The lane's real-Stop fixture needs a
+commit and was safely skipped; memory adaptations retain its other assertions.
+No complete repository-wide run or GUI behavior is claimed. Stated exclusions
+are not reported as findings.
+
+4. Unreproduced suspicions
+
+No other suspicion is promoted to a finding. Atomicity across multiple
+prerequisite reads, arbitrary coherent rewriting of chain plus accounting, and
+all possible interleavings of an on-disk replacement remain unproved. No
+ordinary-production false acknowledgement from append_typed is demonstrated.
+The cancellation-policy conflict in R2-F1 is explicit above, not silently resolved.
+
+5. Tests the sandbox stopped
+
+Retained new diagnostic:
+  tests/_review_w2bp2fu2/test_sandbox.py::test_bind_setup_diagnostic
+It fails at test_sandbox.py:13, exposing the underlying adapters.identities
+error before bind can swallow it. Full trace: PermissionError [WinError 5]
+creating runtime-*/g6-git-*/hooks (git_env.py:86), cleanup PermissionErrors, and
+repo_tests._git / checked_repo wrapping this as not_git. This is the existing
+sandbox temporary-directory ACL failure, not a product finding.
+
+The same binding setup remains unavailable for 26 consumer-fixture cases at
+tests/_review_w2bp2r1/test_consumer.py:82 and 34 session-frame cases at
+tests/harness/test_session_frame.py:265. Each exact ERROR node is retained in
+the regression logs below. The earlier-review file's affected groups are
+decode deadline; invalid/unadmitted/novel policy (19 parameters); missing
+prerequisite (2); off; successful ordering; unmounted; validation deadline.
+The session-frame log enumerates all 34 names. No test was removed or repaired
+to conceal these errors, and no ACL/permission changes were attempted.
+The inherited file_symlink/directory_symlink cases also skip because Windows
+requires a privilege this sandbox lacks. No new independent routing case was
+stopped by an ACL or timeout; the new direct ProjectRecord fixture works.
+
+Rerun (always name the test file):
+
+  python tests/_review_w2bp2fu2/run_review.py 4fee0b00 tests/_review_w2bp2fu2/test_adversarial.py -q --tb=short -ra
+  python tests/_review_w2bp2fu2/run_review.py f07e3c20 tests/_review_w2bp2fu2/test_adversarial.py -q --tb=short -ra
+  python tests/_review_w2bp2fu2/run_review.py 4fee0b00 tests/_review_w2bp2fu2/test_sandbox.py -q --tb=long
+
+Final logs (all in this folder):
+  Head independent: result-4fee0b008390-runtime-4fee0b00-38a15e9e.txt
+  Base independent: result-f07e3c20ac5c-runtime-f07e3c20-a45fc5df.txt
+  Fu regressions: result-4fee0b008390-runtime-4fee0b00-3c3825ad.txt
+  Earlier/lane regressions: result-4fee0b008390-runtime-4fee0b00-d2286090.txt
+  Session/signal/reply: result-4fee0b008390-runtime-4fee0b00-ea2e893e.txt
+  MCP/contracts/doors: result-4fee0b008390-runtime-4fee0b00-99bdeb92.txt
+  Sandbox diagnostic: result-4fee0b008390-runtime-4fee0b00-bf0e2977.txt
+  Base API mismatch: result-f07e3c20ac5c-runtime-f07e3c20-00b5f344.txt
+
+Earlier exploratory logs predate the four digest cases. The final independent
+head/base logs execute the same final test_adversarial.py. Git diff and staged
+diff outside this ignored review directory remain empty.

@@ -1,0 +1,162 @@
+1. VERDICT
+
+Request changes: F1 is an introduced ownership regression that discards an
+environment-error outcome as stale. F2 is a separately reproduced pre-existing
+real-runner report limit, not a regression introduced by this range.
+
+Reviewed 644c3e76..40b51c28, including all three commit messages and the lead
+restatements. Compared new checks against 1c8cc5dd as requested.
+Production imports come from named git-archive snapshots in this folder.
+Only this review folder was edited. No commits, network, models or agent programs.
+
+Reproduce (pytest returns nonzero for the reproduced failures):
+  python -B tests/_review_w3bfur2/run.py 40b51c28 --tb=short
+  python -B tests/_review_w3bfur2/run.py 1c8cc5dd --tb=short
+Focused: append -k empty-namespace-namesake, or -k real_two_tree.
+
+Final full runs, stdout and JUnit retained as head-results.* and base-results.*:
+  40b51c28: 10 failed, 247 passed (257 total).
+    9 new assertion failures (4 F1, 5 F2), 1 sandbox-stopped native runner.
+    All 233 regression-evidence cases pass.
+  1c8cc5dd: 19 failed, 216 passed (235 total).
+    3 F1 variants, 5 F2 variants, 2 external-origin controls, 8 old review-1
+    regression-evidence failures, and the same sandbox-stopped native runner.
+    The introduced F1 empty-namespace-namesake variant PASSES here.
+    The 22 builder repair-1 cases do not exist at this revision.
+
+Evidence boundary: test_native_runner_repository_noncollection calls native
+repo_tests._run and is blocked before launching pytest. bootstrap.py therefore
+allocates inherited-ACL fixture folders and executes the snapshot's unchanged
+repo_tests._BOOT in real local child processes. Its actual JUnit and counted JSON
+go through production _counts, _progress and _judge. Search uses real admission,
+placements, reading, loading guard and outcome/defect generation. Only _run_check's
+tree/process allocation is replaced; no verdict, error text, collection status or
+loading inventory is invented, and no confinement is claimed. Each case keeps
+record-base/ and record-patch/ stdout, JUnit, progress, module inventory and report,
+plus search.json, under scratch/case-*. These are not a successful confined _run.
+
+2. FINDINGS
+
+F1 -- Must-close. Missing installed dependencies can still become repository stale;
+the new namespace resolver introduces an additional counterexample.
+
+Primary node (prefix tests/_review_w3bfur2/):
+  test_review.py::test_real_shadowed_missing_dependency_is_not_stale[empty-namespace-namesake]
+Failure line: test_review.py:95
+  assert (activity['result'], len(done.outcomes)) == ('check_error', 1)
+  actual: ('stale', 0)
+Cause: src/g6/workforce/repo_tests.py:2878 and :2881 resolve against only the
+configured repository roots; :2887 accepts the resulting namespace locations.
+src/g6/harness/verification_search.py:1004 trusts both resulting failed verdicts
+and takes the stale branch without appending an outcome.
+1c8cc5dd: PASS (does not fail). This variant is introduced by repair 1.
+
+Each real tree imports dependency.optional. The repository holds only EMPTY
+dependency/optional directories. A sibling site-packages contains a real regular
+dependency package, without optional. conftest uses site.addsitedir to include it.
+Python selects that regular installed package even though the repository's
+namespace directories are earlier in sys.path. Both actual processes raise
+ModuleNotFoundError(name='dependency.optional'); both inventories identify the
+loaded dependency in site-packages. Parent-side PathFinder never searches that
+environment path and instead resolves a hypothetical local namespace package.
+_counts/_judge classify both as failed and search drops the outcome as stale.
+At 1c8cc5dd the empty directory does not establish ownership, and check_error
+with its outcome survives.
+
+Same failure line and actual result, all FAIL at 1c8cc5dd too:
+  test_real_shadowed_missing_dependency_is_not_stale[conftest-priority]
+    An installed regular package is placed first by conftest; a complete unrelated
+    dependency.optional exists locally. The resolver ignores the actual priority.
+  test_real_shadowed_missing_dependency_is_not_stale[namespace-vs-installed]
+    A regular installed package wins over a repository namespace containing an
+    optional.py namesake. No local package code is executed while resolving.
+  test_real_shadowed_missing_dependency_is_not_stale[test-folder-priority]
+    Pytest's test-folder conftest loads tests/dependency, which lacks optional;
+    the resolver instead finds the unrelated root dependency/optional.py.
+These three are unresolved earlier forms of the same actual-resolution defect,
+not three extra introduced regressions. Every failing F1 report is reader-valid.
+
+F2 -- Limit, pre-existing. A real named check whose import breaks loses the
+runner's repository-owned failure and may suppress the corresponding defect.
+
+Primary node (prefix tests/_review_w3bfur2/):
+  test_review.py::test_real_two_tree_noncollection_outcomes[pass-owned-counterexample-named-test]
+Failure line: test_review.py:124
+  expected (activity result, outcomes, defects): ('counterexample', 1, 1)
+  actual: ('check_error', 1, 0), detail 'the runner report is unknown'.
+Cause: src/g6/workforce/repo_tests.py:2314 records pytest's _notfound selection
+even when a real module import error prevented collection. _judge correctly
+returns failed for the repository ImportError, but read_report at :747-748 forbids
+that verdict whenever not_found_ids is nonempty. verification_search.py:657
+therefore rejects the real report before comparing the code's behavior.
+1c8cc5dd: FAIL. This is not introduced by the reviewed range.
+
+test_added is defined in the identical retained source on BOTH trees. The base
+runs it and passes. The patch's calc.py lacks the imported added symbol; actual
+Python ImportError gives calc.py's origin inside that patch tree. This is not
+the excluded case of a selector missing from both source trees.
+
+Supporting nodes, same test function and failure line, all also FAIL at 1c8cc5dd:
+  [owned-owned-stale-named-test]: ('check_error', 1, 0), expected ('stale', 0, 0).
+  [owned-pass-not_refuted-named-test]: check_error instead of not_refuted.
+  [owned-assertion-fails_on_base_too-named-test]: check_error instead of fails_on_base_too.
+  [assertion-owned-fails_on_base_too-named-test]: check_error instead of fails_on_base_too.
+For all seven corresponding WHOLE-FILE selections the real bootstrap/search
+pipeline passes the expected outcome/defect assertions. Named owned/environment
+and environment/owned both preserve a check_error outcome, as expected.
+
+3. ANSWERS TO (a)-(d)
+
+(a) Not established. F1 demonstrates that actual import resolution and configured
+repository-only resolution can disagree, including an introduced empty-namespace
+case. Real stdlib-origin, editable .pth pointing at the original checkout outside
+the tested copy, and split repository/site-packages namespace controls all stay
+check_error at head. Both direct package/namespace marker tests show no package
+or child-module code execution during _module_here resolution. No execution
+while resolving was reproduced.
+
+(b) Whole-file checks: YES in the real bootstrap/report/search pipeline: two
+repository-owned noncollections produce stale with zero outcomes and zero defects;
+repository/environment in either order produces check_error with one outcome;
+repository/pass produces not_refuted; pass/repository produces counterexample;
+repository/assertion in either order produces fails_on_base_too. Named checks:
+F2 prevents the same general claim. Native confined end-to-end execution remains
+sandbox-stopped, not established by these bootstrap runs.
+
+(c) The three bare-form expectation changes conform to ruling 1: their synthetic
+reports supply no module or origin, so changing stale to check_error is justified.
+They retain base-first execution and outcome checks (outcome_history's old test
+has no explicit outcome-count assertion in either version). The repository-stale
+case now DOES exercise _counts/_judge and the repository spec ownership path on
+two actual fixture directories. However it manually constructs JUnit and the run
+record: it does not collect through pytest/_BOOT and omits the not_found_ids
+telemetry that exposes F2. It cannot establish the full real-runner claim.
+
+(d) All 233 archived regression-evidence cases executed at head pass, covering
+prior reviews 1-3 and follow-up review 1, the follow-up tests, repair2, repair1,
+and both outcome_history base-collection assertions. Known excluded limits were
+not treated as findings. Whole-file repository stale still appends neither an
+outcome nor a defect in the real bootstrap pipeline. F1 incorrectly drops an
+environment-error outcome; F2 incorrectly appends a check_error outcome for a
+genuine two-tree repository noncollection and suppresses a one-sided defect.
+
+4. UNREPRODUCED SUSPICIONS
+
+None additional. A successful native confined _run/search chain is not established
+in this sandbox. The bootstrap tests do not claim coverage of arbitrary custom
+import hooks, every editable-install implementation, or another interpreter's
+namespace semantics. Tested package-code execution suspicion was not reproduced.
+
+5. TESTS THE SANDBOX STOPPED
+
+test_review.py::test_native_runner_repository_noncollection
+  Both revisions: WinError 5 at repo_tests._run's work.mkdir(), creating home
+  under g6_repo_run_* inside this review's scratch folder; cleanup also gets
+  WinError 5. At head, production site is repo_tests.py:3808. Pytest never starts.
+  The test is retained and counted separately from product assertion failures.
+  No ACL or sandbox permissions were changed.
+
+An initial builder regression startup failure came from its inherited PYTHONPATH
+not locating snapshot g6 while loading ancestor conftests. run.py now explicitly
+binds child PYTHONPATH to snapshot/src; the unchanged builder test passes. This
+was a review harness setup issue, not a product or sandbox finding.

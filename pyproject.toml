@@ -23,6 +23,8 @@ classifiers = [
 dependencies = ["pydantic>=2.6", "returns>=0.22"]
 
 [project.optional-dependencies]
+# Optional passage extraction; explicit G6 provider only. Heavy, excluded from all.
+langextract = ["langextract==1.7.2"]
 # Optional local NLI (Apache-2.0 sentence-transformers; same closure as embeddings).
 # No default weights or download; torch's existing platform-specific licence waiver applies.
 nli = ["sentence-transformers>=5.0,<6"]
@@ -177,7 +179,7 @@ source_modules = [
   "g6.cegis", "g6._agentic", "g6._allowance", "g6._context_engine",
   "g6.cli",
   "g6.coding_agent_gate", "g6.cognitive_bridge", "g6.complexity",
-  "g6.context", "g6.core", "g6.csf", "g6.datalog", "g6.debate", "g6.distillation", "g6.epistemic_integrity",
+  "g6.completion_certificate", "g6.context", "g6.core", "g6.csf", "g6.datalog", "g6.debate", "g6.distillation", "g6.epistemic_integrity",
   "g6.evidence",
   "g6.formal", "g6.goal_engine", "g6.graph_reasoning", "g6.grounding", "g6.guards", "g6.harness", "g6.integrity",
   "g6.intent_engine",
@@ -191,10 +193,16 @@ forbidden_modules = ["g6.metaharness"]
 # g6.distill, the learning library, sits above this layer beside g6.mcp (deliberate since 64c4db67, 2026-11-18): it
 # imports the meta-harness's gate, evaluation and schema, each edge named below, and harness.library_review_gate
 # reaches its acceptance gate lazily. Moving those gate pieces below the layer is planned for 0.3.1 (KNOWN_LIMITS.md).
-# g6.harness.completion_loop imports g6.mcp.behaviour for the Stop review (since 50c392ae, 2026-12-03), and through it
-# g6.mcp.consent reaches the meta-harness; that one edge is named below. Moving reviewed, enforced, identity_of and
-# bound to a module that never reaches g6.mcp.consent is planned for 0.5.0 (KNOWN_LIMITS.md).
+# g6.harness.completion_loop's Stop review imports g6.mcp.review_standard (reviewed, enforced, identity_of and bound),
+# which never reaches g6.mcp.consent, so it needs no exception here (limit-import-contract-stop-review, closed in 0.5.0).
+# g6.harness.improvement (W4c, between-round improvement, draft) reads enrolment, the profile head and the judging
+# digest from the meta-harness and builds its workflow objects, so its four edges are named below (lead ruling
+# 2026-12-07); moving them behind a lower-layer interface is planned (KNOWN_LIMITS.md, limit-import-improvement).
 ignore_imports = [
+  "g6.harness.improvement -> g6.metaharness.api",
+  "g6.harness.improvement -> g6.metaharness.schema",
+  "g6.harness.improvement -> g6.metaharness.store",
+  "g6.harness.improvement -> g6.metaharness.surface",
   "g6.cli -> g6.metaharness.surface",
   "g6.distill.acceptance_gate -> g6.metaharness.gate",
   "g6.distill.acceptance_gate -> g6.metaharness.evaluate",
@@ -205,7 +213,6 @@ ignore_imports = [
   "g6.distill.meta.policy_gate -> g6.metaharness.schema",
   "g6.distill.meta.policy_gate -> g6.metaharness.select",
   "g6.distill.meta.policy_gate -> g6.metaharness.tick_rca",
-  "g6.harness.completion_loop -> g6.mcp.behaviour",
   "g6.harness.library_review_gate -> g6.distill.acceptance_gate",
 ]
 

@@ -16,6 +16,9 @@ thing the agent's tree cannot reach. So nothing here is a second bench or a seco
 far runs the frozen tests twice. ``insufficient_evidence`` blocks nothing, and the mission says it plainly.
 
 Every reply carries the library envelope. A mission's own ``verified`` is held at this door as at any other.
+
+``premortem_body`` lives in ``g6.harness.premortem`` and remains importable here; the prompt hook reads that pure
+body without importing this module's MCP behaviour and consent path.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ import hashlib
 import re
 import subprocess
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -31,13 +35,13 @@ from g6.core.door import allowed_sensitive, corrected_result, is_allowed, said_s
 from g6.core.guidance_builders import blocked_reply, card, door_envelope
 from g6.core.git_name import shown
 from g6.core.ledger import digest
+from g6.core.refusals import code_of
 from g6.harness import verification_search
 from g6.harness.patch_review import DEFECT, INTEGRITY
-from g6.intent_engine import IntentElicitor
+from g6.harness.premortem import IntentElicitor as IntentElicitor, checklist as checklist, premortem_body
 from g6.invariants import ERROR_CODE_PATTERN
 from g6.mcp import review_reply
 from g6.mcp.consent_controls import host_controls, public_instructions
-from g6.reliability_pipeline import premortem as checklist
 from g6.workforce import acceptance, api, bench, coding, repo_tests
 
 #: What ``G6_MCP_SENSITIVE`` lists for the tools that run a repository's code: ``workforce.mission``, or ``workforce``.
@@ -66,6 +70,8 @@ NOTHING_ASKED = ("This mission has nothing to confirm: it is confirmed, closed, 
                  "Read g6_mission_status.")
 STANDARD_CHANGED = "What counts as done changed after the person read it, so it was not confirmed. Ask them again."
 LINES_CHANGED = "What the person read is not what G6 would record, so nothing was recorded. Ask them again."
+PATCH_CHANGED = ("The working tree changed after its patch was captured. Nothing was submitted. "
+                 "Ask the person for a new patch execution grant.")
 OUT_OF_SCOPE = ("[G6_E_MISSION_OUT_OF_SCOPE] The working tree changes files the frozen standard does not permit: {files}. "
                 "Only {allowed} may change. A frozen test stays as it is: nothing ran and no attempt was used.")
 NO_CHANGE = ("[G6_E_MISSION_NO_CHANGE] The working tree changes nothing against the frozen commit, so nothing ran and "
@@ -75,16 +81,26 @@ UNOPENED = ("git lists changed files under names G6 does not open, as the system
             "{files}. Nothing ran and no attempt was used.")
 DRAFT =f"{WHO}: usable with caution; g6_mission_certificate says what the evidence supports"
 # COPY: A brief's instructions on this surface, in place of ``coding.OBJECTIVE_INSTRUCTIONS``: the patch is the tree.
-SUBMIT_HERE = ("Change only the source files in scope in the working tree, do not change the tests, and call "
-               "g6_mission_submit with the repository's folder. G6 runs the frozen tests after each submission and tells "
-               "you what failed.")
+SUBMIT_HERE = ("Change only the source files in scope in the working tree and do not change the tests. Running "
+               "approved learned probes to judge this patch at close requires an exact patch execution grant. "
+               "Call g6_mission_submit with this mission_id and the repository's folder: its dialog asks the person "
+               "for that grant, showing the base HEAD and exact patch-tree digest, then submits. G6 runs the "
+               "frozen tests after each submission and tells you what failed.")
 #: The library names a mission's steps as an earlier server did, and offers its terminal for a person's: as this surface
 #: offers each of them.
 _TOOLS = {"create": "g6_mission_create", "status": "g6_mission_status", "submit": "g6_mission_submit",
           "accept": "g6_mission_clarify"}
+MCP_GUIDANCE = {
+    "confirm": "Call g6_mission_confirm; the person answers in the client's dialog.",
+    "allow": "Call g6_mission_submit with this mission_id and the repository's folder; the person allows the exact "
+             "patch execution grant in the client's dialog. g6_mission_create starts a new mission only.",
+    "submit": SUBMIT_HERE,
+}
 _NAMED = re.compile(r"\bmission_(create|status|submit|accept)\b")
 _DIALOG = {"confirm": "call g6_mission_confirm, which asks the person in the client's dialog",
-           "allow": "call g6_mission_create, which asks the person in the client's dialog"}
+           "allow": "call g6_mission_submit with this mission_id and the repository's folder, which asks the person "
+                    "for the exact patch execution grant in the client's dialog"}
+#: The library's fixed terminal instruction for a person's step (``g6.workforce.runtime``), as it writes it.
 _TERMINAL = re.compile(r'(?:confirm it at your terminal: )?`?python -P -m g6\.workforce\.decide (confirm|allow) \S+ '
                        r'--reason "\.\.\."`?')
 MAX_CHECKS_STATED = 200
@@ -100,20 +116,58 @@ def refused() -> dict | None:
         "The person must allow it themselves. Tell the person and stop."))
 
 
+MCP_ACTION_FIELDS = ("next_action", "reuse")
+MCP_TOOL_IDS = {"mission_" + name: tool for name, tool in _TOOLS.items()}
+
+
+def _said_here(text: str) -> str:
+    """G6's own words, at a position G6 wrote them, with each step named as this surface offers it (``_TOOLS``,
+    ``_DIALOG``, ``SUBMIT_HERE``). Text marked as external data stays as it is, at any position."""
+    from g6.core.agent_guidance import is_external
+
+    if is_external(text):
+        return text
+    named = _NAMED.sub(lambda found: _TOOLS[found[1]], text.replace(coding.OBJECTIVE_INSTRUCTIONS, SUBMIT_HERE))
+    return _TERMINAL.sub(lambda found: _DIALOG[found[1]], named)
+
+
+def _tool_here(action: Any) -> None:
+    from g6.core.agent_guidance import is_external
+
+    if (isinstance(action, dict) and isinstance(action.get("tool"), str) and not is_external(action["tool"])
+            and action["tool"] in MCP_TOOL_IDS):
+        action["tool"] = MCP_TOOL_IDS[action["tool"]]
+
+
 def _here(value: Any) -> Any:
-    """``value`` with each step named as this surface offers it (``_TOOLS``, ``_DIALOG``, ``SUBMIT_HERE``)."""
-    if isinstance(value, str):
+    """``value`` with each step named as this surface offers it, at the positions the mission library writes them
+    (root ``next_action`` / ``reuse``, ``clarification.next_action``, root ``more``, the acceptance question of
+    ``awaiting_human``, each pull brief's ``instructions`` in ``awaiting_chat``), and the library's fixed terminal
+    instruction replaced by the dialog in the result's rendered ``markdown`` (which quotes the unmet requirement G6
+    wrote); everything else, caller data and evidence included, stays as it is."""
+    if not isinstance(value, dict):
+        return value
+    result = deepcopy(value)
+    for field in MCP_ACTION_FIELDS:
+        _tool_here(result.get(field))
+    clarification = result.get("clarification")
+    if isinstance(clarification, dict):
+        _tool_here(clarification.get("next_action"))
+    if isinstance(result.get("more"), str):
+        result["more"] = _said_here(result["more"])
+    for waiting in result.get("awaiting_human") if isinstance(result.get("awaiting_human"), list) else ():
+        if isinstance(waiting, dict) and waiting.get("kind") == "acceptance" and isinstance(waiting.get("question"), str):
+            waiting["question"] = _said_here(waiting["question"])
+    for brief in result.get("awaiting_chat") if isinstance(result.get("awaiting_chat"), list) else ():
+        if isinstance(brief, dict) and isinstance(brief.get("instructions"), str):
+            brief["instructions"] = _said_here(brief["instructions"])
+    shown = result.get("result")
+    if isinstance(shown, dict) and isinstance(shown.get("markdown"), str):
         from g6.core.agent_guidance import is_external
-        if is_external(value):
-            return value
-        named = _NAMED.sub(lambda found: _TOOLS[found[1]], value.replace(coding.OBJECTIVE_INSTRUCTIONS, SUBMIT_HERE))
-        named = _TERMINAL.sub(lambda found: _DIALOG[found[1]], named)
-        return named
-    if isinstance(value, dict):
-        return {key: _here(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_here(item) for item in value]
-    return value
+
+        if not is_external(shown["markdown"]):
+            shown["markdown"] = _TERMINAL.sub(lambda found: _DIALOG[found[1]], shown["markdown"])
+    return result
 
 
 def reply(found: dict, *, control_id: str | None = None) -> dict:
@@ -136,21 +190,25 @@ def reply(found: dict, *, control_id: str | None = None) -> dict:
         controls["mission_id"] = control_id
         if envelope["run_id"] == control_id:
             controls["run_id"] = control_id
+    value["mcp_guidance"] = dict(MCP_GUIDANCE)
     return host_controls(value, controls, sources=sources)
 
 
 def _refusal(said: str, code: str = REFUSED) -> dict:
-    return _here(blocked_reply(f"[{code}] {said}"))
+    result = _here(blocked_reply(f"[{code}] {said}"))
+    result["mcp_guidance"] = dict(MCP_GUIDANCE)
+    result["code"] = code
+    return result
 
 
 def _guarded(work: Callable[[], dict]) -> dict:
-    """``work()``, or what refused it as a blocked reply with its code: the exception's, the first word of its words that
-    is a G6 code by G6's own rule (``g6.invariants.ERROR_CODE_PATTERN``), or ``REFUSED``."""
+    """``work()``, or what refused it as a blocked reply with its code: the exception's declared one, the one leading its
+    words (``g6.core.refusals.code_of``), when it is a G6 code by G6's own rule; else ``REFUSED``."""
     try:
         return work()
     except (ValueError, LookupError, OSError, subprocess.SubprocessError) as exc:
-        named = next(filter(ERROR_CODE_PATTERN.match, re.findall(r"\w+", str(exc))), None)
-        return _refusal(str(exc), getattr(exc, "code", "") or named or REFUSED)
+        code = code_of(exc)
+        return _refusal(str(exc), code if ERROR_CODE_PATTERN.match(code) else REFUSED)
 
 
 def _bound(shown: list[str], who: str) -> api.Approver:
@@ -196,12 +254,56 @@ def execution(repo: str) -> dict:
     and ``lines`` when no person has allowed this revision's code yet. A blocked reply when it cannot begin."""
     def work() -> dict:
         wf = api.bind()
+        # Create always starts from a clean commit; existing missions never select its grant.
         name = register(wf, repo)
         terms = coding.execution_terms(wf, name)
         if coding.execution_allowed(wf, name, terms["revision"], terms["digest"]):
             return {"name": name}
         question = [f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME]
         return {"name": name, "lines": terms["lines"], "question": "\n".join(question)}
+
+    return _guarded(work)
+
+
+def _patch_execution(wf: Any, root: Path, mission_id: str) -> dict:
+    """The named open mission's exact frozen snapshot plus the working tree's in-scope patch.
+
+    execution_terms performs the materialization probe before any dialog or recording.
+    Neither another open mission nor the checkout's current HEAD selects this grant.
+    """
+    coding._refuse_links(root)
+    mission = wf.missions.get(mission_id)
+    standard = coding.frozen(wf, mission_id)
+    name = _name(root)
+    if (mission["venture_id"] != wf.venture_id or mission["status"] in ("done", "cancelled")
+            or not standard or standard["repository"] != name):
+        raise ValueError(NOT_WAITING)
+    found = repo_tests.change(root, standard["baseline_revision"])
+    changed = _changed(found)
+    if not changed or found.unseen or found.submodule_changes:
+        raise ValueError(NO_CHANGE)
+    allowed = standard["permissions"]["files"]
+    outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
+    if outside:
+        raise ValueError(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
+                                            allowed=", ".join(allowed)))
+    paths = {rel: repo_tests._disk(root, rel) for rel in changed}
+    if any(path is None or not path.is_file() for path in paths.values()):
+        raise ValueError("The patch execution grant cannot read every changed file; nothing was granted or run.")
+    files = {repo_tests._in(rel): path.read_bytes().decode("utf-8") for rel, path in paths.items()}
+    return {"repository": name, "files": files,
+            "terms": coding.execution_terms(wf, name, mission_id=mission_id, files=files)}
+
+
+def submission_execution(mission_id: str, repo: str) -> dict:
+    """Preflight submit's grant without running code or using an attempt; only wire args select the mission."""
+    def work() -> dict:
+        wf = api.bind()
+        terms = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)["terms"]
+        if coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"], mission_id=mission_id):
+            return {"mission_id": mission_id}
+        return {"mission_id": mission_id, "lines": terms["lines"],
+                "question": "\n".join([f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME])}
 
     return _guarded(work)
 
@@ -281,7 +383,8 @@ def _reviewed(wf: Any, mission_id: str, found: dict) -> dict:
     return {**found, "review": review} if review else found
 
 
-def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300) -> dict:
+def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
+           lines: list[str] | None = None, who: str = "") -> dict:
     """The check step: ``review_patch`` on the agent's working tree, then the same text to the mission with what the
     review found (``HELD`` holds it back, as the module says). An unconfirmed mission, a change outside the standard's
     permission and a review that refused leave the mission as it was, and use no attempt."""
@@ -291,42 +394,108 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300)
             return blocked_reply(UNCONFIRMED)
         if not any(spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
             raise ValueError(NOT_WAITING)
+        patch = None
+        if lines is not None:
+            # Capture after the dialog, before recording anything. Only the displayed
+            # digest can be granted; these captured files are the submission payload.
+            # Later snapshots check freshness, never replace the captured patch bytes.
+            root = repo_tests.checked_repo(repo)
+            artifact = digest(repo_tests.snapshot(root))
+            patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)
+            terms = patch["terms"]
+            if digest(repo_tests.snapshot(root)) != artifact:
+                raise ValueError(PATCH_CHANGED)
+            if lines:
+                if terms["lines"] != lines:
+                    raise ValueError(PATCH_CHANGED)
+            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
+                                              mission_id=mission_id):
+                raise ValueError(LINES_CHANGED)
+            if digest(repo_tests.snapshot(root)) != artifact:
+                raise ValueError(PATCH_CHANGED)
         standard = coding.frozen(wf, mission_id)
         root, base = repo_tests.checked_repo(repo), standard["baseline_revision"]
-        found, allowed = repo_tests.change(root, base), standard["permissions"]["files"]
-        changed = _changed(found)
-        # a link that leaves the repository is never read in G6's own process (``repo_tests.links_outside``)
-        outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
-        if outside:
-            return blocked_reply(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
-                                                      allowed=", ".join(allowed)))
-        if not changed:
-            return blocked_reply(NO_CHANGE)
-        paths = {rel: repo_tests._disk(root, rel) for rel in changed}      # the one disk rule, never a join made here
-        unopened = [rel for rel in changed if paths[rel] is None]
-        if unopened:
-            raise repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", UNOPENED.format(
-                files=", ".join(shown(rel) for rel in unopened[:10])))
-        # the mission's bench takes a caller's paths as plain text (``bench._inside``): each name git listed goes to it
-        # as the system is given it, the name its file was just read by (``repo_tests._in``), never as the listing's own
-        # type, which refuses to become text and so ended every real submission in G6_E_JOB_FAILED
-        files = {repo_tests._in(rel): paths[rel].read_bytes().decode("utf-8") for rel in changed}
-        requirements, tests = _stated(wf, mission_id, standard)
-        reviewed = review_reply.review(root, task=wf.missions.get(mission_id)["objective"], requirements=requirements,
-                                       tests=tests, claim=claim, base=base, timeout_s=timeout_s,
-                                       expected_artifact_digest=digest(repo_tests.snapshot(root)))
+        if patch is not None:
+            files = dict(patch["files"])
+        else:
+            found, allowed = repo_tests.change(root, base), standard["permissions"]["files"]
+            changed = _changed(found)
+            # A link leaving the repository is never read in G6's own process.
+            outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
+            if outside:
+                return blocked_reply(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
+                                                          allowed=", ".join(allowed)))
+            if not changed:
+                return blocked_reply(NO_CHANGE)
+            paths = {rel: repo_tests._disk(root, rel) for rel in changed}
+            unopened = [rel for rel in changed if paths[rel] is None]
+            if unopened:
+                raise repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", UNOPENED.format(
+                    files=", ".join(shown(rel) for rel in unopened[:10])))
+            files = {repo_tests._in(rel): paths[rel].read_bytes().decode("utf-8") for rel in changed}
+            artifact = digest(repo_tests.snapshot(root))
+        reviewed = check_patch(wf, root, base, artifact, standard, patch is not None)
+        if patch is not None and digest(repo_tests.snapshot(root)) != artifact:
+            raise ValueError(PATCH_CHANGED)
         assessment = reviewed.get("assessment")
         if not isinstance(assessment, dict):
             return reviewed
         outcome = assessment.get("outcome")
         kept = {"outcome": outcome, "artifact_digest": reviewed.get("artifact_digest"), "held": outcome in HELD,
                 "reasons": [r.get("code") for r in assessment.get("reasons") or [] if isinstance(r, dict)]}
-        mission = _guarded(lambda: reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
-                                         control_id=mission_id))
+        # Record consent only after review, with a fresh tree and the exact dialog binding.
+        # Grant and submit the captured files; never rebuild the payload from disk.
+        captured_granted = patch is not None and not lines
+
+        def submit_patch() -> dict:
+            nonlocal captured_granted
+            # Grant-time refusals belong to the mission reply too: the review already ran.
+            if patch is not None and lines:
+                def fresh() -> None:
+                    if digest(repo_tests.snapshot(root)) != artifact:
+                        raise ValueError(PATCH_CHANGED)
+                    # Keep the base awaiting admission, including awaiting_plan.
+                    state = wf.missions.get(mission_id)["status"]
+                    if state in ("closing", "done", "cancelled") or not any(
+                            spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
+                        raise ValueError(NOT_WAITING)
+
+                api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"],
+                                    before_record=fresh)
+                captured_granted = True
+            return reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
+                         control_id=mission_id)
+
+        mission = _guarded(submit_patch)
         if mission["completion_state"] == "blocked-escalated":
             reviewed = {**reviewed, "ok": False, "completion_state": "blocked-escalated",
                         "reliability_label": "blocked-escalated"}
+        if captured_granted:
+            note = "Results describe the granted captured patch."
+            # This read only qualifies the disclosure; submission has already happened.
+            # An unreadable live tree establishes neither equality nor a difference.
+            try:
+                live = repo_tests.snapshot(root)
+                if "unreadable" in live.values():
+                    raise OSError("The live snapshot contains unreadable files.")
+                differs = digest(live) != artifact
+            except Exception:
+                note += " The live tree could not be read; comparison with the captured patch is unavailable."
+            else:
+                if differs:
+                    note += " The captured patch differs from the live tree."
+            # finish retains the mission reply in both compact and full output.
+            mission = {**mission, "captured_patch": {"digest": terms["digest"], "note": note}}
         return {**reviewed, "mission": mission}
+
+    def check_patch(wf: Any, root: Path, base: str, artifact: str, standard: dict, captured: bool) -> dict:
+        requirements, tests = _stated(wf, mission_id, standard)
+        task = wf.missions.get(mission_id)["objective"]
+        if captured and digest(repo_tests.snapshot(root)) != artifact:
+            raise ValueError(PATCH_CHANGED)
+        return review_reply.review(root, task=task, requirements=requirements, tests=tests, claim=claim,
+                                   base=base, timeout_s=timeout_s, expected_artifact_digest=artifact)
 
     return _guarded(work)
 
@@ -356,11 +525,13 @@ def certificate(mission_id: str) -> dict:
 
 
 def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
-    """Before the work, from what the caller gave and the repository's file names: no model, and nothing runs. The
-    intent contract, a proposed standard of done (a requirement that names one of the repository's test files has it
-    as its stated check; any other is not established), the competing ways the task can fail and at most three
-    questions. Retained for the exact task's Stop review as proposals only; nothing here is frozen.
-    Only a mission's confirmed standard or g6_confirm_behaviour gives expectations authority."""
+    """Before the work, from what the caller gave and the repository's files read as text: nothing runs. The intent
+    contract, a proposed standard of done (a requirement that names one of the repository's test files has it as its
+    stated check; any other is not established), candidate behaviours (``candidate_standard``: the task's own Python,
+    statically mapped tests and, where consent allows, the default model through the shared semantic reader), the
+    competing ways the task can fail and at most three questions. Retained for the exact task's Stop review as
+    proposals only; nothing here is frozen. Only a mission's confirmed standard or g6_confirm_behaviour gives
+    expectations authority."""
     if not task.strip():
         return blocked_reply("[G6_E_INPUT_VALIDATION] task must say what the change is for")
     try:
@@ -373,26 +544,36 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
 
     def work() -> dict:
         from g6.harness import premortem_store
-        from g6.intent_engine.interpret import interpret
 
-        session = IntentElicitor().elicit(task, prior=given)
-        listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
-        tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
-        mapped = verification_search.requirements_from_intent(session.contract, [])
-        standard = [{"id": found.id, "text": found.text, "kind": found.kind,
-                     "checks": (named := [rel for rel in tests if rel in found.text]),
-                     "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
-        questions = list(dict.fromkeys([*(q.question for q in session.questions),
-                                       *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
-        premortem_store.save(root, task, session.contract)
+        found = premortem_body(root, task, given)
+        contract, mapped, explicit = found["contract"], found["mapped"], found["standard"]
+        # Candidate behaviours (0.3.0 deferral 6b): from the task's own Python, the repository's tests read statically
+        # and the shared semantic reader, each with its origin. None is a requirement: only the caller states one, or
+        # the person confirms the one question through g6_confirm_behaviour, whose answer marks its candidate stated.
+        from g6.harness import candidate_standard
+        from g6.harness.question_store import StoreUnreadable
+        from g6.mcp import behaviour
+        try:
+            confirmed = behaviour.enforced(repo, task)
+        except StoreUnreadable as exc:   # as g6_review_patch refuses it: an unreadable answer is never "none given"
+            return blocked_reply(str(exc))
+        candidates = candidate_standard.with_confirmed(candidate_standard.build(root, task), confirmed)
+        question = candidates["question"]
+        # at most three questions in all; the behaviour question, which has competing outcomes, comes first (the
+        # body's own questions are the first three of its list, so none the tool would show is lost)
+        questions = list(dict.fromkeys([*([question["text"]] if question else []),
+                                        *found["questions"]]))[:verification_search.MAX_QUESTIONS]
+        premortem_store.save(root, task, contract)
         shown = card(None, "G6_E_QUALIFIED_DRAFT", "g6_premortem: a proposal; nothing in it has been checked")
-        return {"ok": True, "intent": session.contract.model_dump(mode="json"), "standard": standard,
-                "hypotheses": checklist.hypotheses(), "questions": questions, "test_files": tests[:MAX_TEST_FILES],
-                "unknowns": mapped.unknowns, "model_calls": 0,
+        return {"ok": True, "intent": contract.model_dump(mode="json"),
+                "standard": [*explicit, *candidates["standard"]], "intent_standard": explicit,
+                "hypotheses": found["hypotheses"], "questions": questions, "question": question,
+                "test_files": found["tests"][:MAX_TEST_FILES], "unknowns": [*mapped.unknowns, *candidates["unknowns"]],
+                "model_calls": candidates["model_calls"], "mechanisms": candidates["mechanisms"],
                 **door_envelope("qualified-draft", who="g6_premortem", warning_card=shown)}
 
     return _guarded(work)
 
 
-__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem", "refused",
-           "register", "reply", "status", "submit"]
+__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem",
+           "premortem_body", "refused", "register", "reply", "status", "submission_execution", "submit"]

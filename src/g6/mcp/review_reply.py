@@ -51,7 +51,7 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
     from g6.harness import session_frame
 
     try:
-        with session_frame.reviewing("mcp"):
+        with session_frame.reviewing("mcp", repo=repo, base=kwargs.get("base", "HEAD"), task=kwargs.get("task")):
             return review_patch(repo, **kwargs)
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
@@ -64,15 +64,23 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
                                           f"processes ended, so nothing from it is used: {exc}"), code=INTERRUPTED)
 
 
+def _saved_bytes(reply: dict) -> bytes:
+    """One durable representation for the review and its sidecar digests; readings remain request-local."""
+    assessment = reply.get("assessment")
+    if isinstance(assessment, dict) and "explanations" in assessment:
+        reply = {**reply, "assessment": {key: value for key, value in assessment.items() if key != "explanations"}}
+    return json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+
+
 def save(reply: dict, job_id: str) -> str | None:
-    """The whole reply as JSON, in a new file ``reviews/<job_id>.json`` under G6's state folder, readable by its owner
+    """The reply, excluding request-local readings, as JSON in ``reviews/<job_id>.json``, readable by its owner
     only; its path, or ``None`` when it could not be written."""
     from g6.core.storage import state_path
 
     try:
         path = state_path("reviews", f"{job_id}.json")
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+        data = _saved_bytes(reply)
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(data)
             out.flush()
@@ -96,7 +104,7 @@ def record(job_id: str, reply: dict, sources: Any) -> None:
     from g6.core.storage import state_path
 
     try:
-        data = json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+        data = _saved_bytes(reply)
         entry = {"version": SOURCES, "reply_sha256": hashlib.sha256(data).hexdigest(),
                  "sources": [{"source": s.source_id, "item": s.item_id, "content": s.content_sha256,
                               "recorded": s.recorded} for s in sources]}
@@ -186,6 +194,7 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
         shown = {
             "assessment": {"report": report, "outcome": assessment.get("outcome"),
                            **({"card": assessment["card"]} if "card" in assessment else {}),
+                           **({"mode_route": assessment["mode_route"]} if "mode_route" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
                            "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
                                if references else actions,
@@ -213,6 +222,23 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
         kept = len(json.dumps(report, ensure_ascii=False)) + len(json.dumps(integrity, ensure_ascii=False))
         if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET:
             break
+    # Readings get only the space the ordinary reply leaves. They cannot make an existing reason,
+    # warning or other evidence shorter, even when many predictions were supplied.
+    if assessment.get("explanations"):
+        for items, chars in SHORTENINGS:
+            cut = set(shown["full_assessment"]["shortened"])
+            readings = _shorten(assessment["explanations"], items, chars, "assessment.explanations", cut)
+            candidate = {**shown, "assessment": {**shown["assessment"], "explanations": readings},
+                         "full_assessment": {**shown["full_assessment"], "shortened": sorted(cut)}}
+            if len(json.dumps(candidate, ensure_ascii=False)) - kept <= BUDGET:
+                return candidate
+        shown["full_assessment"]["shortened"] = sorted(
+            {*shown["full_assessment"]["shortened"], "assessment.explanations"})
+        if len(json.dumps(shown, ensure_ascii=False)) - kept > BUDGET:
+            # Make room for the omission notice in boilerplate, never in the review's evidence.
+            cut = set(shown["full_assessment"]["shortened"])
+            shown["full_assessment"]["holds"] = _shorten(HOLDS, 2, 120, "full_assessment.holds", cut)
+            shown["full_assessment"]["shortened"] = sorted(cut)
     return shown
 
 

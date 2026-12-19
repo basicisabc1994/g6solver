@@ -1,19 +1,19 @@
-# G6 0.4.0: the second beta
+# G6 0.5.0: the third beta
 
 Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.
 
-This version is not yet tagged or published: no tag, nothing on PyPI. Merging, tagging, publishing and deploying the
-site are the owner's steps. The full preparation note is [v0.4.0.md](v0.4.0.md); the notes for 0.3.0 are
+This version is not yet tagged or published: no tag, nothing on PyPI. The full release notes are
+[v0.5.0.md](v0.5.0.md); the notes for 0.4.0 are [v0.4.0.md](v0.4.0.md), and those for 0.3.0 are
 [v0.3.0.md](v0.3.0.md).
 
 ## What ships
 
-Everything 0.3.0 shipped still ships. 0.4.0 connects more checks to your review. At Stop, G6 runs repository tests,
+Everything 0.3.0 shipped still ships. 0.5.0 connects more checks to your review. At Stop, G6 runs repository tests,
 can propose checks through your sign-in, and can ask an investigator and reviewer from the other model family after
 your repository review grant. It can reuse earlier check results and return a reproduced defect to your agent for
-repair. The MCP server has 71 tools, including the new `g6_learning_history`. Merging stays your decision.
+repair. The MCP server has 72 tools, including `g6_learning_history` and the new `g6_record`. Merging stays your decision.
 
-Several of these are on by default. [v0.4.0.md](v0.4.0.md) lists each default, what it does and the setting that
+Several of these are on by default. [v0.5.0.md](v0.5.0.md) lists each default, what it does and the setting that
 turns it off.
 
 ## What does not ship
@@ -24,8 +24,8 @@ turns it off.
 - **Not wired, on purpose:** `signal_admission` (no frozen expected configuration is supplied), the investigator's
   authority classes (the list is empty, so its probes remain questions), and an implicit model caller for selection
   by meaning.
-- **Planned for 0.5.0:** the items 0.3.0 deferred that this release does not ship, listed in
-  [v0.4.0.md](v0.4.0.md).
+- **Evidence certificate issuance:** the structural checker ships; receipt minting, independent replay and
+  patch-review integration remain future work. [v0.5.0.md](v0.5.0.md) describes the checker and its scope.
 
 ## Not yet measured
 
@@ -37,11 +37,13 @@ the Context Engine's retrieval quality, the workflow record's suggestions, and b
 
 ## Limits
 
-[v0.4.0-known-limits.md](v0.4.0-known-limits.md) lists the remaining review findings and the earlier limits ledger.
+[KNOWN_LIMITS.md](KNOWN_LIMITS.md) lists the current limits; [v0.4.0-known-limits.md](v0.4.0-known-limits.md) retains
+the earlier additions.
 Start with these:
 
 - Patch review and the completion loop run Python repositories with pytest only.
-- Windows tests that need unavailable git access can still be reported as defects of the patch.
+- A missing git or refused git initialization that G6's control reproduces inside the same confinement ends as
+  missing environment evidence; this does not establish the patch's behavior.
 - The other-family investigator cannot browse your repository. With no admitted probe class, it cannot block Stop.
 - A reviewer's own rule and reason text bypasses the shared secret masker. A secret it quotes can appear in the
   report or in feedback to your agent.

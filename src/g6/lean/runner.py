@@ -24,7 +24,7 @@ a resource bound, not a sandbox: Lean runs as you. That is why the ops that run 
 Python, and over MCP only when the person who runs the server lists them in ``G6_MCP_SENSITIVE`` (owner, 2026-10-20).
 """
 from __future__ import annotations
-from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
+from g6.core.guidance_builders import confine_not_started, confine_record
 
 import os
 import subprocess
@@ -36,7 +36,7 @@ from g6.core import component_process, confine
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.outside import find_program
 from g6.core.process_tree import ProcessTreeError
-from g6.lean.envelope import LEAN_ENV, LEAN_MISSING, OUTPUT_TOO_LARGE, RUN_FAILED, TIME_LIMIT, Refusal
+from g6.lean.envelope import INSTALL_LEAN, LEAN_ENV, LEAN_MISSING, OUTPUT_TOO_LARGE, RUN_FAILED, TIME_LIMIT, Refusal
 from g6.lean.lean_output import FILE_NAME
 
 DEFAULT_TIME_LIMIT_S = 60.0
@@ -48,20 +48,60 @@ _ENV_KEEP = ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL", "ELAN_HOME", "ELAN_TOOLCH
 _TAIL = 8000
 
 
+def isolation_reason(folder_count: int | None, non_path_reason: str | None = None) -> str:
+    """Public isolation text from structured scalars only; never Plan.why.
+
+    The bound backend exposes requested folders, not the unreadable subset.
+    Say what this count measures rather than infer that subset from its text.
+    """
+    from g6.completion_certificate.trusted import DETAIL_CAP, _escape_isolation_reason, _mask_paths
+
+    # Bound the count before decimal conversion and reserve the fixed statement
+    # and guidance even at search's smaller public cap.
+    count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and 0 <= folder_count <= 999_999_999
+             else "folder count unavailable")
+    interim = "the isolation backend is unavailable; run `g6 doctor` to see why"
+    try:
+        reason = _mask_paths(non_path_reason) if isinstance(non_path_reason, str) and non_path_reason else interim
+    except Exception:  # Diagnostic evaluation failures mean absent; stop signals propagate unchanged.
+        reason = interim
+    prefix = f"[{ISOLATION_UNAVAILABLE}] {count}; <path> names withheld. Lean was not run. "
+    # Mask the reason on its own: a file position must not consume our prefix.
+    return prefix + _escape_isolation_reason(reason, DETAIL_CAP - len(prefix))
+
+
+class IsolationRefusal(Refusal):
+    """Keep scalar diagnostic metadata outside the labelled-result keyword fields."""
+
+    def __init__(self, folder_count: int | None, non_path_reason: str | None = None) -> None:
+        super().__init__(ISOLATION_UNAVAILABLE, isolation_reason(folder_count, non_path_reason))
+        self.isolation_folder_count = folder_count
+        self.non_path_reason = non_path_reason
+
+
+def _isolation_refusal(plan: confine.Plan) -> IsolationRefusal:
+    count = len(set(plan.confinement.read_only)) if plan.confinement is not None else None
+    try:
+        reason = getattr(plan, "non_path_reason", None)
+        if not isinstance(reason, str) or not reason:
+            reason = None
+    except Exception:  # Optional diagnostic failures mean absent; stop signals propagate.
+        reason = None
+    return IsolationRefusal(count, reason)
+
+
 def find_lean() -> str:
     """The ``lean`` executable: ``G6_LEAN`` when it is set, else ``lean`` on PATH. Refused when there is none. The
-    refusal is the agent's to read, so it does not name the setting (the person's install steps, ``INSTALL_LEAN``, do)."""
+    refusal names the setting and install guidance, never its private value."""
     named = os.environ.get(LEAN_ENV, "").strip()
     if named:
         found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
-            raise Refusal(LEAN_MISSING, f"a setting named in G6's documentation names {named}, which is not a program "
-                                        "here; G6 never installs Lean")
+            raise Refusal(LEAN_MISSING, f"{LEAN_ENV} does not name an available Lean program. {INSTALL_LEAN}")
         return found
     found = find_program("lean")
     if not found:
-        raise Refusal(LEAN_MISSING, "no lean on PATH and no setting named in G6's documentation names one; G6 never "
-                                    "installs Lean")
+        raise Refusal(LEAN_MISSING, f"No lean on PATH and {LEAN_ENV} is unset. {INSTALL_LEAN}")
     return found
 
 
@@ -130,15 +170,43 @@ def run(lean: str, arguments: list[str], *, file_text: str | None, seconds: floa
             reads = confine.program_paths(lean, env.get("ELAN_HOME", ""))
             confined = confine.plan(confine.Confinement(read_write=(tmp,), read_only=reads))
             record["isolation"] = confine_record(confined)
-            said = confine_refused(confined)
-            if said:
-                raise Refusal(ISOLATION_UNAVAILABLE, said)
+            if confined.backend is None and confine.required():
+                raise _isolation_refusal(confined)
         try:
             return _execute(argv, root / "work", env, seconds, cap, memory_mb, record, confined)
         finally:
             left = confined.release() if confined is not None else ""
             if left:
                 record["isolation"] = {**record["isolation"], "cleanup": left}
+
+
+def run_certificate(lean: str, certificate: str, request: str) -> tuple[int, str]:
+    """Keep compiled artifacts in one confined run; inspect in a separate process.
+
+    Sources and arguments for the trusted phases are fixed by the package.
+    Only the first compiler process elaborates the submitted certificate.
+    """
+    from g6.completion_certificate.trusted import stages
+
+    with confine.run_folder(prefix="g6-certk-", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        for sub in ("work", "tmp", "home"):
+            (root / sub).mkdir()
+        env = _environment(root, lean)
+        reads = confine.program_paths(lean, env.get("ELAN_HOME", ""))
+        plan = confine.plan(confine.Confinement(read_write=(tmp,), read_only=reads))
+        if plan.backend is None and confine.required():
+            raise _isolation_refusal(plan)
+        record: dict[str, Any] = {"isolation": confine_record(plan)}
+        def execute(program: str, arguments: list[str], source: str | None) -> tuple[int, str]:
+            if source is not None:
+                (root / "work" / FILE_NAME).write_bytes(source.encode("utf-8"))
+            return _execute([program, *arguments], root / "work", env, 180.0, MAX_OUTPUT_BYTES,
+                            DEFAULT_MEMORY_MB, record, plan)
+        try:
+            return stages(lean, certificate, request, execute)
+        finally:
+            plan.release()
 
 
 __all__ = ["DEFAULT_MEMORY_MB", "DEFAULT_TIME_LIMIT_S", "MAX_MEMORY_MB", "MAX_OUTPUT_BYTES", "MAX_TIME_LIMIT_S",

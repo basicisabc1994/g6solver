@@ -1,0 +1,5 @@
+_snapshots/
+_tmp/
+*.log
+*.xml
+__pycache__/

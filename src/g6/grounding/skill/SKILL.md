@@ -12,6 +12,18 @@ support reads `qualified-draft` and everything else `blocked-escalated`; it neve
 G6's Research page reports a worked example on a public fact-verification set: `check_claim` never called a
 negated or wrong-figure claim supported, but found support for few correct paraphrases.
 
+Grounding over `g6_invoke` reports advisory passage readings beside the lexical result as
+`result.check.model_reading` (or one per entry in `result.checks`). The model must copy a whole source sentence;
+G6 checks its offsets and reruns the lexical check on that quote. A reading never changes status or the gate.
+Google's LangExtract adapter is optional: `pip install ".[langextract]"`, separate from `all`. Without it,
+G6 reports `optional_library="not_installed"` and can use the registry's `ctx_langextract` backend through the
+existing caller and consent rules. An installed library that fails to import or extract is reported without a
+fallback send. `G6_GROUNDING_ENGINE=lexical` turns reading off; `engine_guidance` explains lexical limits when
+reading is unavailable. A host must supply the reading caller through `g6.core.semantic.request(llm=caller)`;
+ordinary MCP calls stay lexical even with a configured default model. Raw registry calls retain the lexical block.
+Python callers can explicitly import
+`GroundingBlock` and `GroundingInput` from `g6.grounding.advisory`.
+
 ## When to use it
 
 - Before sending an answer drafted from documents (a policy, a contract, a manual, retrieved pages): `check_claims`

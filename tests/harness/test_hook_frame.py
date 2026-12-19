@@ -58,7 +58,8 @@ def wired(memory_writer, monkeypatch, tmp_path):
         return loop.Step(loop.STOP, "REPORT")
 
     monkeypatch.setattr(loop, "advance", dispatch)
-    return frame, events, manifests, calls, dict(session_id="host-session", cwd=str(tmp_path), prompt="task")
+    # Exercise a new instruction: lim-stop deliberately skips joins for an exact retry.
+    return frame, events, manifests, calls, dict(session_id="host-session", cwd=str(tmp_path), prompt="next instruction")
 
 
 def typed(events, kind):
@@ -202,7 +203,7 @@ def test_prompt_entry_surrounds_task_writes(wired, monkeypatch, operation, failu
     frame, events, _, _, event = wired
     if operation != "record":
         (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(loop, "_load", lambda *args: {"done": True} if operation == "rearm" else {})
+        monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True} if operation == "rearm" else {})
     calls = []
 
     def dispatch(*args, **kwargs):
@@ -217,7 +218,15 @@ def test_prompt_entry_surrounds_task_writes(wired, monkeypatch, operation, failu
     if operation == "rearm":
         monkeypatch.setattr(hook, "_again", dispatch)
     elif operation == "retain":
-        monkeypatch.setattr(hook.cloud, "write_retained", dispatch)
+        retained = hook.cloud.write_retained
+
+        def task_write(path, body):
+            # The join also retains its input receipt; intercept the task write.
+            if path.name == "task.json":
+                return dispatch(path, body)
+            return retained(path, body)
+
+        monkeypatch.setattr(hook.cloud, "write_retained", task_write)
     else:
         monkeypatch.setattr(hook, "_record", dispatch)
     if failure:
@@ -268,7 +277,7 @@ def test_existing_prompt_has_exactly_one_entry(wired, monkeypatch, rearmed):
     """An early return for an existing or rearmed task must still finish its entry."""
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": rearmed})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": rearmed})
     monkeypatch.setattr(hook, "_again", lambda *args: True)
     assert hook.on_prompt(event) == {}
     assert_entry_pair(events, "prompt")
@@ -279,7 +288,8 @@ def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypa
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
     first = hook._task(frame.repo)
-    reads = iter((first, None))
+    # Join recovery and dispatch read first; both optional observer reads fail.
+    reads = iter((first, first, None, None))
 
     def task(*args):
         value = next(reads)
@@ -288,7 +298,7 @@ def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypa
         return value
 
     monkeypatch.setattr(hook, "_task", task)
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(hook, "_again", lambda *args: True)
     monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")
     assert hook.on_prompt(event) == {"hookSpecificOutput": {
@@ -301,7 +311,8 @@ def test_rearmed_prompt_observer_failure_closes_started_entry(wired, monkeypatch
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
     first = hook._task(frame.repo)
-    reads = iter((first, first, None))
+    # Join recovery precedes dispatch, entry observation and the accepted-task reread.
+    reads = iter((first, first, first, None))
 
     def task(*args):
         value = next(reads)
@@ -310,7 +321,7 @@ def test_rearmed_prompt_observer_failure_closes_started_entry(wired, monkeypatch
         return value
 
     monkeypatch.setattr(hook, "_task", task)
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     dispatched = []
     monkeypatch.setattr(hook, "_again", lambda *args: dispatched.append(True) or True)
     monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")

@@ -8,6 +8,8 @@ and lines the scrubber read together with G6's own digest lines, where a mask ov
 C-style quoting), G6's own lines added after masking and never scrubbed, and a mask over a name counted by the one rule that
 decides what hides the task and the patch (``completion_loop._hides``). Git runs only on scratch repositories, reviewers are
 recorded, and no test of a reviewer's ever runs."""
+
+from tests.host_guard import host_models, restore_host_guard
 # A made-up key's opening marker is written here as two adjacent literals, which Python joins when it compiles the file:
 # each test uses the whole marker, and the public scan (tools/export_public.py), which reads the file's text, finds no key.
 import ast
@@ -343,8 +345,12 @@ def _both(where: Path, monkeypatch, rel: str) -> tuple[repo_tests.DiffRead, loop
     """The identity and the copy of a change that removes a file named ``rel`` and adds one named ``rel`` beside it."""
     change = _listed(where, monkeypatch, gone={rel: b"value = 0\n"}, new={rel + "-new": b"value = 1\n"})
     read = repo_tests.diff_read(change)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
+    restore_host_guard(monkeypatch)
     shown = loop._shown(change, read)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     return read, shown
 
 
@@ -450,10 +456,15 @@ def test_every_line_g6_writes_is_added_after_masking():
         assert not {_callee(call) for call in ast.walk(functions[name]) if isinstance(call, ast.Call)} & {
             "_seen", "_masked", "masked", "secret_spans", "scrub", "_found"}, name
     # LEAD NOTE 2026-12-06: 10c9358b puts the Stop investigation's prefix (_reproduction_prefix: G6's head
-    # after its masked probe data) before the issue; a restatement, not a row: the same f-string, now the sum's right.
-    sent = ast.parse(textwrap.dedent(inspect.getsource(loop._sent_head))).body[0].body[-1].value
-    assert isinstance(sent, ast.BinOp) and ast.unparse(sent.left) == "_reproduction_prefix(masked=True)"
-    assert _callee(sent.right.values[0].value) \
+    # after its masked probe data) before the issue. Integration a40cfff5 keeps the head an f-string the masking
+    # scan can read, passing that prefix through _issue; pin both the prefix and its placement.
+    body = ast.parse(textwrap.dedent(inspect.getsource(loop._sent_head))).body[0].body
+    assert isinstance(body[-2], ast.Assign) and ast.unparse(body[-2]) == "prefix = _reproduction_prefix(masked=True)"
+    sent = body[-1].value
+    assert isinstance(sent, ast.JoinedStr)
+    issue = sent.values[0].value
+    assert [(k.arg, ast.unparse(k.value)) for k in issue.keywords] == [("prefix", "prefix")]
+    assert _callee(issue) \
         == "_issue"     # the token and the issue's own lines go around the task once it is masked
 
 

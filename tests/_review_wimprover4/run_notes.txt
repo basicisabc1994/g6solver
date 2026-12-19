@@ -1,0 +1,110 @@
+Adversarial review 4, 2026-12-09
+
+1. Verdict: FAIL. Five new must-close defects reproduced on
+7bbc6733bcd3cda2fee961a17cc24f0232056341. No production changes or commits.
+All writes, snapshots and scratch homes are under tests/_review_wimprover4/.
+No network, real Claude settings, host programs or provider/model calls.
+Arithmetic fixture callers are deterministic local Python stubs.
+
+2. New findings (all nodes are in test_review4.py, copied to snapshot root).
+
+N1 [P1, must-close] Legacy removal overwrites a newer renderer/options edit.
+Node: test_review4.py::test_legacy_removal_preserves_user_edited_wrapper
+Failure: test_review4.py:66, assert read(target) == newer.
+Observed: echo original/padding 0 replaces a wrapper containing the user's new
+renderer/padding 7; removal returns 0.
+Cause: src/g6/cli/setup.py:422, the installed-command equality check applies only
+if the receipt has an installed field. Migrated legacy receipts lack that field.
+f02ec46a: PASS (it refuses the legacy removal and leaves the edit untouched).
+
+N2 [P1, must-close] A migration crash leaves a global receipt that resurrects
+after successful removal and overwrites a later wrapper with the stale original.
+Node: test_review4.py::test_crash_during_legacy_migration_does_not_leave_live_global_receipt
+Failure: test_review4.py:95, assert read(target) == newer.
+Cut: after keyed receipt replacement, before legacy.unlink(). Retry/removal
+consumes only the keyed receipt. A subsequent removal migrates the old global
+receipt again and restores echo original over the later wrapper (returns 0).
+Cause: src/g6/cli/setup.py:263 and :252. Migration is write-then-unlink without
+recovery of the legacy file when the keyed receipt already exists.
+f02ec46a: NOT APPLICABLE/SKIP; no legacy migration function/crash cut.
+
+N3 [P2, must-close] Replaying the pre-demotion store restores strategy credit.
+Node: test_review4.py::test_replaying_pre_demotion_store_does_not_restore_strategy_credit
+Failure: test_review4.py:152, assert approved == 0; actual 1.
+The real monitor demotes the activation and writes its host anchor. Replaying
+only the earlier store.jsonl restores credit through metaharness_propose. The
+host versions file remains byte-for-byte unchanged, including demotion anchor 2.
+Cause: src/g6/metaharness/level2.py:31 reads demotions only from the current
+project store. Activation anchor membership does not establish complete history;
+src/g6/metaharness/api.py:180 silently ignores host-anchored versions absent from
+the replayed store.
+f02ec46a: FAIL, same incorrect approved=1.
+
+N4 [P2, must-close] Callable JSON containers bypass the workflow data walk.
+Node: test_review4.py::test_callable_json_container_over_cap_is_withheld_through_mcp
+Failure: test_review4.py:113; actual G6_E_META_INSPECT, expected
+G6_E_META_WORKFLOW_INVALID. A JSON-serializable list subclass with __call__ and
+over 1 MiB of string content is accepted through metaharness_inspect.
+Cause: src/g6/metaharness/schema.py:102 skips callable values before container
+dispatch, leaving their entire JSON data subtree uncounted. No floats involved.
+f02ec46a: FAIL (there is no workflow cap there).
+
+N5 [P2, must-close] Oversized WORKFLOWS keys are echoed instead of withheld.
+Node: test_review4.py::test_over_cap_workflow_name_is_withheld_through_mcp
+Failure: test_review4.py:124, marker unexpectedly present in the MCP reply.
+A registry key over 1 MiB is printed into the missing-workflow response.
+Cause: src/g6/metaharness/surface.py:167 interpolates sorted(config) before
+the entry's workflow-only cap check at :173; _load validates only key type.
+f02ec46a: FAIL, same oversized-key echo.
+
+MCP tests assert completion_state, warning_card, evidence, request_id, run_id
+and check_envelope before their failing domain assertions. All those checks pass.
+These are distinct from the six known review-3 rulings, which are not findings
+of this review.
+
+3. Requested checks:
+(a) Prior review 3's 72 before/after install crash cuts, with no edit/theme edit/
+command edit between crash and recovery, all pass. Repair-3's 26 tests pass.
+The new legacy-migration cut fails (N2). Doctor's already ruled gap is unchanged.
+(b) Pre-replace change checks and failed-rollback reporting pass regression
+tests. N1/N2 overwrite edits already present before the removal starts, independent
+of the known final-check race.
+(c) Non-overlapping aliases, directory junctions and separate config directories
+retain independent originals. Symlink coverage was sandbox-stopped (below).
+Backup/journal state is in G6_HOME. No new config-sidecar finding beyond the
+already ruled staging-file issue. Legacy receipt retirement fails N2.
+(d) Activation-field edits, unanchored appended replay and copied-project
+controls pass prior tests. Pre-demotion store replay fails N3. Ordinary malformed,
+deep/cyclic workflows and noncallable oracles pass repair/regression tests.
+Caps still fail N4/N5 through existing MCP tools, with envelope fields preserved.
+
+4. Unreproduced suspicions: directory-entry durability under power loss was not
+simulated; file fsync/process-death cuts do not establish that durability. No
+finding claimed on that basis.
+
+5. Sandbox-stopped tests:
+Prior regression test_statusline.py::test_directory_link_alias_restores_same_original[symlink]
+skips at line 71 with WinError 1314 (required symlink privilege not held). Kept
+unchanged in the named snapshot/archive. Junction and other alias cases pass.
+No review-4 test was sandbox-stopped.
+
+Reproduce from repository root:
+python tests/_review_wimprover4/run_review.py 7bbc6733 test_review4.py
+python tests/_review_wimprover4/run_review.py f02ec46a test_review4.py
+
+Final results: 7bbc6733: 5 failed; f02ec46a: 3 failed, 1 passed, 1 inapplicable skip.
+Logs: result-7bbc6733-60d08245.txt, result-f02ec46a-60d08245.txt.
+Repair regression: run with regression_repair3.py (26 passed).
+Broad regression command:
+python tests/_review_wimprover4/run_review.py 7bbc6733 test_statusline.py test_credit.py test_malformed.py test_adversarial.py test_safety.py regression3_test_transactions.py regression3_test_boundaries.py
+Result: 144 passed, 18 failed (all already ruled review-3 cases), 1 skipped.
+Log: result-7bbc6733-7cdf270b.txt.
+Alias command: add test_statusline.py -k "aliases or directory_link" -rs
+Result: 6 passed, 1 skipped, 8 deselected; log result-7bbc6733-809bf62f.txt.
+
+The runner archives REV src tests pyproject.toml to snapshot-<commit>/, sets
+PYTHONPATH to that snapshot's src and root, and runs pytest in the snapshot.
+Fixtures avoid the pytest Windows basetemp ACL problem with ordinary worktree
+directories. The fixture plugin asserts the imported g6 is in that snapshot.
+The review directory is ignored by the existing Git info/exclude rule; all
+tracked repository files are unchanged (git diff --exit-code succeeds).

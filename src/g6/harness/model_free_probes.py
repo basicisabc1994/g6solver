@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bounded repository-literal probes. Every reading is held for the person, never authority.
 
-Slice A uses the existing owned runner for module functions. It makes no model request,
+Slice A uses the existing owned runner for module functions; slice B adds methods of a module's top-level classes, a
+classmethod or staticmethod through its class, and an ordinary method on a fresh receiver built from the first
+receiver literal the repository writes (``Class(...).method(...)``, or a name assigned once to ``Class(...)``), or from
+the class's call without arguments where its own ``__init__`` takes none. It makes no model request,
 performs no admission, and infers no intent from a function's name.
 G6 bounds when work starts; a single filesystem operation, or the two replacements that publish one report, may finish after the window ends.
 Recovery belonging to a report commit that has already started may start its own operations after the deadline or a stop: the unlink, or the spare write and replace.
@@ -33,6 +36,8 @@ from g6.workforce import repo_tests
 MAX_INSTANCES, MAX_DIFFERENTIAL, MAX_EXAMPLE = 6, 4, 2
 MAX_ATTEMPTS, MAX_SAVES = 10, 4
 MIN_LEFT_S, SHARE, CAP_S, ATTEMPT_S = 150, 0.20, 60, 20
+#: Seconds for reading and parsing the files, once to derive the probes and once to prepare them.
+READ_S = 2
 RESERVED_REQUIREMENT = "g6-model-free"
 _clock = time.monotonic
 LETS_THROUGH = (component_process.ExecutionInterrupted, component_process.ContainmentFailure)
@@ -108,12 +113,7 @@ def _record_quotes(tree, derived, artifact):
         return
     for quotes in derived.quotes.values():
         for quote in quotes:
-            try:
-                component_process.checkpoint()
-            except component_process.ExecutionInterrupted as exc:
-                if exc.stopped:
-                    raise
-                return  # Optional observations stop here; keep the derived probes.
+            component_process.checkpoint()
             try:
                 raw = tree._model_free_blobs[(tree.change.base_commit, quote["path"])]
                 offset, length = quote["offset"], quote["length"]
@@ -199,8 +199,9 @@ def _literal(node):
     return value
 
 
-def _call(node, names, target):
-    if not isinstance(node, ast.Call) or _name(node.func) not in names:
+def _arguments(node, names=None):
+    """A call's literal arguments; with ``names``, only a call of one of those spellings."""
+    if not isinstance(node, ast.Call) or names is not None and _name(node.func) not in names:
         raise ValueError("binding")
     if any(k.arg is None for k in node.keywords):
         raise ValueError("binding")
@@ -208,8 +209,46 @@ def _call(node, names, target):
     kwargs = {k.arg: _literal(k.value) for k in node.keywords}
     if len(kwargs) != len(node.keywords):
         raise ValueError("binding")
-    vt._checked(target.module + "." + target.attribute, target, [(args, kwargs, "repository literal")])
     return {"args": args, "kwargs": kwargs}
+
+
+def _call(node, names, target):
+    call = _arguments(node, names)
+    vt._checked(target.module + "." + target.attribute, target, [(call["args"], call["kwargs"], "repository literal")])
+    return call
+
+
+def _method_call(node, names, target, assigned=None):
+    """A repository literal call of a method: ``Class.method(...)`` for a classmethod or staticmethod, and for an
+    ordinary method ``Class(...).method(...)`` or ``name.method(...)`` where ``name = Class(...)`` is the name's one
+    assignment (``assigned``). Returns the call and the receiver's literal arguments (None without one)."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == target.attribute.rpartition(".")[2]):
+        raise ValueError("binding")
+    through, receiver = node.func.value, None
+    if target.kind == "method":
+        made = (assigned or {}).get(through.id) if isinstance(through, ast.Name) else through
+        receiver = _arguments(made, names)
+        vt.receiver_data(target, vt.Call(**receiver), vt.BASE)
+    elif _name(through) not in names:
+        raise ValueError("binding")
+    call = _arguments(node)
+    vt._checked(target.module + "." + target.attribute, target, [(call["args"], call["kwargs"], "repository literal")])
+    return call, receiver
+
+
+def _assigned(module):
+    """Names a module binds exactly once, by ``name = <call>``, with that call; and how often each name is read."""
+    stores, loads, made = {}, {}, {}
+    for node in ast.walk(module):
+        if isinstance(node, ast.Name):
+            counts = loads if isinstance(node.ctx, ast.Load) else stores
+            counts[node.id] = counts.get(node.id, 0) + 1
+        elif isinstance(node, ast.arg):
+            stores[node.arg] = stores.get(node.arg, 0) + 1
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            made[node.targets[0].id] = node.value
+    return {name: value for name, value in made.items() if stores.get(name) == 1}, loads
 
 
 def _doc_node(node):
@@ -294,7 +333,7 @@ def _boundaries(node, target):
 
 def derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[str], deadline: float, room: int) -> Derived:
     """Bound git subprocesses as well as Python parsing; preserve enclosing stop signals."""
-    found = repo_tests.within(max(0.001, min(2.0, deadline-_clock())), lambda: _derive(
+    found = repo_tests.within(max(0.001, min(READ_S, deadline-_clock())), lambda: _derive(
         tree, change, requirement_id=requirement_id, executed=executed, deadline=deadline, room=room))
     return found if found is not None else Derived(not_reached=[dict(check="derivation", reason="time")], room=room)
 
@@ -302,7 +341,7 @@ def derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[st
 def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[str], deadline: float, room: int) -> Derived:
     """Read base statements and patch comparison literals. Rank deterministically, then apply shared and family caps."""
     result = Derived(room=max(0, room))
-    end = min(deadline, _clock() + 2)
+    end = min(deadline, _clock() + READ_S)
     prior_deadline = tree.deadline
     tree.deadline = min(prior_deadline, end) if prior_deadline is not None else end
     ranked = []
@@ -346,21 +385,40 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
         doctests_run = _doctests_run(tree)
         for symbol in sorted(changed, key=lambda s: s["binding"]):
             tree.in_time()
-            binding, rel, name = symbol["binding"], symbol["file"], symbol["symbol"]
-            if symbol["change"] != "changed" or "." in name or name.startswith("_") or symbol["owner"]:
+            binding, rel, name, owner = symbol["binding"], symbol["file"], symbol["symbol"], symbol["owner"]
+            # A method is ``Class.method`` with its class as owner; a nested function or a private name is not probed.
+            if (symbol["change"] != "changed" or any(part.startswith("_") for part in name.split("."))
+                    or name.rpartition(".")[0] != owner):
                 continue
             try:
-                target = vt.resolve(tree, binding, vt.BASE)
+                target = vt.resolve_callable(tree, binding, vt.BASE)
                 if not isinstance(target.node, ast.FunctionDef):
                     continue
                 vt._signature(binding, target)
-                new = vt.resolve(tree, binding, vt.PATCH)
-                calls, tags, call_quotes = {}, {}, {}
+                new = vt.resolve_callable(tree, binding, vt.PATCH)
+                if new.kind != target.kind:
+                    raise vt.Inapplicable(f"{binding} changes kind")
+                method = target.kind in vt.METHOD_KINDS
+                member = name.rpartition(".")[2]
+                spelled = {owner, binding.rpartition(".")[0]} if method else {name, binding}
+                calls, tags, call_quotes, chosen = {}, {}, {}, []
 
                 def add(call, tag, quote=None):
                     key = _json(call)
                     if key not in calls and len(calls) < vt.MAX_INPUTS and len(key) <= vt.MAX_CALL_CHARS:
                         calls[key], tags[key], call_quotes[key] = call, tag, quote
+
+                def literal_call(node, names, assigned=None):
+                    """The call and whether it shares the one receiver this method's probes use (the first seen)."""
+                    if not method:
+                        return _call(node, names, target), True
+                    call, receiver = _method_call(node, names, target, assigned)
+                    if receiver is not None and not chosen:
+                        chosen.append(receiver)
+                    return call, receiver is None or receiver == chosen[0]
+
+                def receiver():
+                    return {"receiver": chosen[0]} if target.kind == "method" else {}
 
                 doc, new_doc = _doc_node(target.node), _doc_node(new.node)
                 if doc and not _doc_unchanged(tree, rel, doc, new_doc):
@@ -372,7 +430,9 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
                             parsed = ast.parse(example.source).body
                             if example.options or len(parsed) != 1 or not isinstance(parsed[0], ast.Expr):
                                 raise ValueError("binding")
-                            call = _call(parsed[0].value, {name, binding}, target)
+                            call, shared = literal_call(parsed[0].value, spelled)
+                            if not shared:
+                                continue
                             if example.exc_msg:
                                 error = example.exc_msg.strip().splitlines()[-1].split(":")[0].removeprefix("builtins.")
                                 if error not in vt.BUILTIN_ERRORS:
@@ -388,12 +448,12 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
                         except (ValueError, SyntaxError, TypeError, vt.Inapplicable):
                             decision(binding, "example.v1", "inapplicable", "binding")
                     if examples:
-                        offer(binding, "example.v1", dict(function=binding, cases=examples), 0,
+                        offer(binding, "example.v1", dict(function=binding, cases=examples, **receiver()), 0,
                               ["docstring"] * len(examples), quotes)
                 test_cases, test_quotes = [], []
                 for test_rel, text in tests:
                     tree.in_time()
-                    if name not in text:
+                    if member not in text:
                         continue
                     if test_rel in change.files:
                         decision(binding, "example.v1", "skipped", "changed_by_patch")
@@ -402,17 +462,24 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
                         module = ast.parse(text)
                     except SyntaxError:
                         continue
-                    names = _test_names(module, binding)
+                    names = _test_names(module, binding.rpartition(".")[0] if method else binding)
+                    assigned, loads = _assigned(module) if target.kind == "method" else ({}, {})
                     parents = {id(child): parent for parent in ast.walk(module) for child in ast.iter_child_nodes(parent)}
                     for node in ast.walk(module):
-                        if not isinstance(node, ast.Call) or _name(node.func) not in names:
+                        if not isinstance(node, ast.Call) or not method and _name(node.func) not in names:
                             continue
                         try:
-                            call = _call(node, names, target)
+                            call, shared = literal_call(node, names, assigned)
+                            if not shared:
+                                continue
                             quote = _quote(tree, test_rel, node, "base_test")
                             add(call, "test_literal", quote)
                             parent = parents.get(id(node))
-                            if (test_rel not in executed and isinstance(parent, ast.Compare) and
+                            through = node.func.value if method else None
+                            # A stated result holds for a fresh receiver only when the test reads it in that call.
+                            fresh = not isinstance(through, ast.Name) or target.kind != "method" or loads.get(
+                                through.id) == 1
+                            if (test_rel not in executed and fresh and isinstance(parent, ast.Compare) and
                                     len(parent.ops) == 1 and isinstance(parent.ops[0], ast.Eq) and
                                     isinstance(parents.get(id(parent)), ast.Assert) and parent.left is node):
                                 case = {**call, "returns": _literal(parent.comparators[0])}
@@ -422,9 +489,16 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
                         except (ValueError, TypeError, SyntaxError, vt.Inapplicable):
                             continue
                 if test_cases:
-                    offer(binding, "example.v1", dict(function=binding, cases=test_cases), 1,
+                    offer(binding, "example.v1", dict(function=binding, cases=test_cases, **receiver()), 1,
                           ["test_literal"] * len(test_cases), test_quotes)
                 values = _boundaries(target.node, target) + _boundaries(new.node, target)
+                if values and target.kind == "method" and not chosen:
+                    # No repository literal builds a receiver: the class's call without arguments, where it takes none.
+                    try:
+                        chosen.append(vt.receiver_data(target, vt.Call(), vt.BASE))
+                    except vt.Inapplicable:
+                        decision(binding, "differential.v1", "inapplicable", "receiver")
+                        values = []
                 for value in values[:12]:
                     try:
                         add(_call(ast.parse(f"{name}({value!r})", mode="eval").body, {name}, target), "diff_literal")
@@ -432,7 +506,8 @@ def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[s
                         continue
                 if calls:
                     keys = sorted(calls, key=lambda key: (tags[key] == "diff_literal", list(calls).index(key)))
-                    offer(binding, "differential.v1", dict(function=binding, mode="outputs", calls=[calls[k] for k in keys]),
+                    offer(binding, "differential.v1", dict(function=binding, mode="outputs", calls=[calls[k] for k in keys],
+                                                           **receiver()),
                           2 if any(tags[k] != "diff_literal" for k in keys) else 3, [tags[k] for k in keys],
                           [call_quotes[k] for k in keys if call_quotes[k] is not None])
             except (ValueError, TypeError, SyntaxError, vt.Inapplicable):
@@ -682,7 +757,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 _save(result, note, check, one, earlier, activity, session_folder, artifact, change, in_time)
         instances = derived.instances[:max(0, slots-len(result.search.notes))]
         _skip(result, derived.instances[len(instances):], "budget")
-        prepare_end = min(end, _clock() + 2)
+        prepare_end = min(end, _clock() + READ_S)
         if _clock() >= prepare_end:
             _skip(result, instances, "time")
             return True
@@ -769,12 +844,12 @@ def stage(root, change, *, config, deadline, artifact, before, roots=(), execute
     end = min(deadline, started + min(CAP_S, SHARE * (deadline-started)))
     try:
         def read():
-            tree = vt.Tree.read(Path(root), change, min(end, started+2), tuple(roots), bounded=True)
+            tree = vt.Tree.read(Path(root), change, min(end, started+READ_S), tuple(roots), bounded=True)
             derived = derive(tree, change, requirement_id=RESERVED_REQUIREMENT, executed=frozenset(executed),
-                             deadline=min(deadline, started+2), room=room)
+                             deadline=min(deadline, started+READ_S), room=room)
             _record_quotes(tree, derived, artifact)
             return derived
-        derived = repo_tests.within(max(0.001, min(2, deadline-started)), read)
+        derived = repo_tests.within(max(0.001, min(READ_S, deadline-started)), read)
         if derived is None:
             return Result(not_reached=[dict(check="derivation", reason="time")])
         if (deadline-started >= MIN_LEFT_S and config.get("mode") != "fast" and derived.instances

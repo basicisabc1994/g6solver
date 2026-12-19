@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Second independent review, part 2: the accounting file, lifetimes, and what one damaged or racing run does."""
+from tests.host_guard import restore_host_guard  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
 import json
 import pathlib
 from datetime import UTC, datetime, timedelta
@@ -56,6 +57,7 @@ def test_v8_the_index_and_its_accounting_go_together_or_not_at_all(home, monkeyp
     # test makes is the last line (the pair stays together and the session can go on).
     assert lifecycle.delete(PROJECT, scope="task", ident=TASK, by="reviewer")["status"] == "incomplete"
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     monkeypatch.setenv("G6_HOME", str(home))
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
     kept = (session_path(record, SESSION).exists(), usage_path(record).exists())

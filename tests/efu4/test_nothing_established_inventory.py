@@ -198,9 +198,20 @@ def _receipt(monkeypatch, tmp_path, raw):
     return receipt_store.counts_as_pass(body)
 
 
+def _custody(monkeypatch, tmp_path, raw):
+    """Host-store per-check evidence uses the same total report and loading decision."""
+    from g6.workforce.custody_runs import observation
+
+    (tmp_path / "test_calc.py").write_text("def test_add(): pass\n", encoding="utf-8")
+    observed = observation(tmp_path, {}, {}, [NODE], raw)
+    return observed is not None and observed["checks"][NODE]["result"] in ("pass", "fail")
+
+
 #: Every place that states something of a run, with the sides it states (a pass, a failure) and the fields its clean
 #: report needs beyond the common ones.
 ROWS = {
+    # no loading fields of its own: the plant "one loading field without the other" must be able to leave one out
+    "a host custody observation": (_custody, ("pass", "fail"), {}),
     "the stated checks' run": (_stated, ("pass", "fail"), {}),
     "another run that observed a stated check": (_observed, ("pass", "fail"), {}),
     "the run at the base commit as a control": (_control, ("fail",), {}),
@@ -318,6 +329,14 @@ def scan(root: Path) -> dict[tuple[str, str], set[str]]:
 #: Every function the scan finds, classified. A row of the matrix (``ROWS``) for each that states something of a run;
 #: for the others, why what they read states nothing.
 CLASSIFIED = {
+    ("harness/patch_review.py", "_failure_excerpt"): "words: reads the validated environmental control's failure "
+        "excerpt for display, with masking and a cap; decides no result",
+    ("harness/patch_review.py", "environmental"): "words: recovery advice only for the independent control's "
+        "validated stopped checks; decides no pass, failure or requirement",
+    ("harness/control.py", "base_runner"): "advisory diagnosis: reads one confined base control with read_report; "
+        "returns passes/fails/unknown for predictions only, never requirement support",
+    ("harness/control.py", "read_state"): "not a run report: typed check_recorded events, already written through "
+        "session_frame's reader; completed only selects advisory session findings, never requirement support",
     ("workforce/receipt_store.py", "lookup_learning"): "not a run report: reads a stored receipt's state only to "
                                                       "keep learning readings that agree with it; gives no "
                                                       "stated authority",
@@ -330,6 +349,8 @@ CLASSIFIED = {
     ("harness/session_frame.py", "record_check"): "not a run report: the self-view's record of one run, the verdict "
                                                   "from the one reader beside the runner's own completed, degraded "
                                                   "and changed flags; decides no pass, failure or requirement",
+    # evidence custody (0.5.0, ported from claude/evidence-custody): the producer's per-check observation
+    ("workforce/custody_runs.py", "observation"): "a host custody observation",
     # the reader itself, and the producer
     ("workforce/repo_tests.py", "read_report"): "the one reader: decides every state from the whole report",
     ("workforce/repo_tests.py", "of"): "the reading's statement for a check, with whose code ran",
@@ -383,6 +404,14 @@ CLASSIFIED = {
     # the other harness readers
     ("harness/model_free_probes.py", "work"): "a proposed check's run",
     ("harness/verification_search.py", "reading"): "a proposed check's run",
+    ("harness/verification_search.py", "_owned_dependency_change"):
+        "not a run report: compares parent-owned structured readings of two runs; "
+        "reads python_sources only to veto a purported deletion when the missing "
+        "tree still contains that source. A counterexample additionally requires "
+        "a failed reading, exact owned counterpart load and successful counterpart "
+        "reading, with the parent's path delta when available; no report state "
+        "field alone establishes a pass or failure. python_sources may only VETO "
+        "a purported deletion and never grants ownership",
     ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
     ("harness/verification_search.py", "measure_adequacy"): "test adequacy: counts of mutants for the report only, "
@@ -450,7 +479,7 @@ def test_only_the_reader_and_the_producer_decide_from_a_state_field():
         ("algorithm_design/autonomous.py", "_observed"): {"degraded"},   # stricter: completed needs an explicit False
         ("bundles/agent_change.py", "run"): {"changed"},                 # words: the files a run changed
         ("workforce/bench.py", "_in_place"): {"changed"},                # words: the files a run changed
-        ("harness/verification_search.py", "reading"): {"changed"},      # words: the files a run changed
+        ("harness/verification_search.py", "reading"): {"changed", "python_sources"},
         ("harness/patch_review.py", "_untrusted"): {"changed"},          # words: the files a run changed
         ("harness/patch_review.py", "_record"): {"loaded_complete"},     # the reply's record of the run
         ("harness/patch_review.py", "_verdicts"): {"collection_stopped"},   # words: why a check did not run

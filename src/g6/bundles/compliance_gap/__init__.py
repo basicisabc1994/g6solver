@@ -6,7 +6,8 @@ and no source register or G6 certificate exists for them yet, so G6 lists it onl
 (``__g6_vetting__``, kind ``legal_regulatory``; COMPLIANCE_GAP-01). Read the cited text before relying on any row.
 
 Works offline, with no AI model. Choose GDPR, HIPAA or both and answer each requirement on its own line,
-``<id>: yes|no|unknown | <evidence>`` (for example ``GDPR-30: yes | we keep a processing register in Notion``).
+``<id>: yes|no|unknown | <evidence>`` (for example ``GDPR-30: yes | we keep a processing register in Notion``), or give
+the answers as structure (a mapping, or JSON text), ``{"GDPR-30": {"answer": "yes", "evidence": "..."}}``.
 Optionally paste incident and request records with ISO dates and times; G6 computes the deadlines from them:
 
 - GDPR breach notice to the supervisory authority: 72 hours from awareness, counted in hours (Art. 33(1));
@@ -36,6 +37,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from g6.bundles import Bundle, BundleResult, Field
+from g6.core.decoder_limits import json_value as _decode_json
 
 # A legal-regulatory area (g6.core.vetting): held from the listing until a source register and a current certificate
 # exist. There is no register yet, so the declaration names none and the listing shows it as awaiting its certificate.
@@ -237,11 +239,14 @@ DISCLAIMER = ("Not legal advice, and not an audit or a certification. G6 checks 
               "against a short table of GDPR and HIPAA requirements; it cannot see your systems, and 'no gap found' "
               "means none of these checks fired. The table has not been reviewed by a lawyer.")
 _ANSWER_HELP = ("One requirement per line: <id>: yes | no | unknown, then | and your evidence, for example "
-                "'GDPR-30: yes | we keep a processing register in Notion'.")
+                "'GDPR-30: yes | we keep a processing register in Notion'. Or a JSON object mapping exact requirement "
+                'ids to {"answer": "yes|no|unknown", "evidence": "text"}.')
 _RECORD_HELP = ("One record per line, for example 'gdpr breach aware 2026-03-01T09:00Z, authority notified "
                 "2026-03-04T08:00Z', 'gdpr access request received 2026-01-05, answered 2026-02-03, extended no', or "
                 "'hipaa breach discovered 2026-03-01, individuals notified 2026-04-10, affected 620, most in one state "
-                "510, media notified 2026-04-10, hhs notified 2026-04-10'.")
+                "510, media notified 2026-04-10, hhs notified 2026-04-10'. Or a JSON array of "
+                '{"regulation": "GDPR|HIPAA", "kind": "breach|request", "fields": {...}} with the same field names '
+                "(start, authority, individuals, media, hhs, affected, state_max, received, answered, extended).")
 _TIME_NOTE = ("Times without a time zone are read as this computer's local time. A date without a time stands for any "
               "time that day, so a 72-hour check that turns on the hour is left undecided. Day limits count calendar "
               "days from the date as written, and a GDPR month ends on the same date of the next month (or on that "
@@ -437,7 +442,71 @@ def _request(reg: str, f: dict, as_of: When, where: str) -> list[dict]:
                           "days; G6 did not check that." if extended else "", "Act on the request now." + hint)]
 
 
-def _parse_record(line: str, chosen: set[str]) -> tuple[str, str, dict]:
+def _structured_record(record: dict, chosen: set[str]) -> tuple[str, str, dict]:
+    """A record given as structure: its declared fields, never prose."""
+    if set(record) != {"regulation", "kind", "fields"}:
+        raise ValueError("a record needs regulation, kind and fields")
+    reg, kind, raw = record["regulation"], record["kind"], record["fields"]
+    if not isinstance(reg, str) or reg not in chosen or not isinstance(kind, str) or (reg, kind) not in _ALLOWED:
+        raise ValueError("unknown regulation or record kind")
+    if not isinstance(raw, dict) or set(raw) - set(_ALLOWED[(reg, kind)]):
+        raise ValueError("unknown incident fields")
+    fields: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in ("affected", "state_max"):
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{key} needs a nonnegative integer")
+            fields[key] = value
+        elif key == "extended":
+            if type(value) is not bool:
+                raise ValueError("extended needs a boolean")
+            fields[key] = value
+        elif not isinstance(value, str) or (when := _when(value)) is None:
+            raise ValueError(f"{key} needs an ISO date or time")
+        else:
+            fields[key] = when
+    if ("start" if kind == "breach" else "received") not in fields:
+        raise ValueError("the incident start or request receipt is required")
+    return reg, kind, fields
+
+
+class _Twice(ValueError):
+    """A JSON object names one key more than once: which of its values is meant cannot be told."""
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object whose keys are each given once, as the line grammar takes one answer for each requirement."""
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            raise _Twice(f"{key[:80]!r} is given more than once in the JSON; give it once")
+        found[key] = value
+    return found
+
+
+def _structured(value: Any, expected: type, opens: str) -> Any:
+    """``value`` as structure when it is one (a mapping or list, or JSON text that opens with ``opens``); else None,
+    and the text is read by the line grammar. JSON text with a key given twice in any object is refused."""
+    if isinstance(value, str) and value.lstrip().startswith(opens):
+        try:
+            value = _decode_json(value, object_pairs_hook=_unique)   # G6's guarded decoder: its limits are a refusal
+        except _Twice:
+            raise
+        except ValueError as exc:
+            raise ValueError(f"the {expected.__name__} given as JSON could not be read") from exc
+        if not isinstance(value, expected):
+            raise ValueError(f"give a JSON {expected.__name__}")
+        return value
+    if isinstance(value, (dict, list)):
+        if not isinstance(value, expected):
+            raise ValueError(f"give a JSON {expected.__name__}")
+        return value
+    return None
+
+
+def _parse_record(line: str | dict, chosen: set[str]) -> tuple[str, str, dict]:
+    if isinstance(line, dict):
+        return _structured_record(line, chosen)
     head = _HEAD.match(line)
     if not head:
         raise ValueError("start the line with 'breach' or 'access request' (after 'gdpr' or 'hipaa' if you chose both)")
@@ -528,10 +597,23 @@ def _regulations(text: str) -> set[str]:
     return {"GDPR", "HIPAA"} if "both" in words else {w.upper() for w in words if w in ("gdpr", "hipaa")}
 
 
-def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
+def run(inputs: dict[str, Any], llm: Any = None) -> BundleResult:
     answers: dict[str, tuple[str, str]] = {}
     problems: list[dict] = []
-    for n, line in enumerate(inputs.get("answers", "").splitlines(), 1):
+    try:
+        given = _structured(inputs.get("answers"), dict, "{")
+        given_records = _structured(inputs.get("records"), list, "[")
+        if any(not isinstance(record, (dict, str)) for record in given_records or ()):
+            raise ValueError("each record given as JSON must be an object (or a line of text)")
+        for rid, answer in (given or {}).items():
+            if rid not in _BY_ID or not isinstance(answer, dict) or set(answer) != {"answer", "evidence"}:
+                raise ValueError("answers need exact requirement ids and answer/evidence fields")
+            if answer["answer"] not in ("yes", "no", "unknown") or not isinstance(answer["evidence"], str):
+                raise ValueError("answer must be yes, no or unknown and evidence must be text")
+            answers[rid] = (answer["answer"], answer["evidence"])
+    except ValueError as exc:
+        return BundleResult(_BE, str(exc), code="G6_E_INPUT_VALIDATION")
+    for n, line in enumerate("" if given is not None else str(inputs.get("answers") or "").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         m = _ANSWER.match(line)
@@ -545,8 +627,9 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
             problems.append(_problem(f"answers, line {n}", f"{rid} is answered more than once.", "Give one answer."))
         else:
             answers[rid] = (m["answer"].lower(), m["evidence"].strip(" \t|,;:-–—"))
-    records = [(n, line.strip()) for n, line in enumerate(inputs.get("records", "").splitlines(), 1)
-               if line.strip() and not line.lstrip().startswith("#")]
+    records = (list(enumerate(given_records, 1)) if given_records is not None else
+               [(n, line.strip()) for n, line in enumerate(str(inputs.get("records") or "").splitlines(), 1)
+                if line.strip() and not line.lstrip().startswith("#")])
     try:
         chosen = _regulations(inputs.get("regulations", ""))
         as_of = _when(inputs["as_of"]) if inputs.get("as_of", "").strip() else None
@@ -556,7 +639,9 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
         return BundleResult(_BE, str(exc), code="G6_E_INPUT_VALIDATION")
     if not chosen:   # not stated: the regulations the answers and records name
         chosen = {_BY_ID[rid].regulation for rid in answers}
-        chosen |= {h["reg"].upper() for _, line in records if (h := _HEAD.match(line)) and h["reg"]}
+        chosen |= {line["regulation"] if isinstance(line, dict) else h["reg"].upper() for _, line in records
+                   if (line.get("regulation") in ("GDPR", "HIPAA") if isinstance(line, dict)
+                       else (h := _HEAD.match(line)) and h["reg"])}
     if not chosen:
         return BundleResult(_BE, "Choose GDPR, HIPAA or both, then answer the requirements.",
                             code="G6_E_INPUT_VALIDATION")
@@ -619,6 +704,7 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
 
 
 BUNDLE = Bundle(
+    vetting_package="g6.bundles.compliance_gap",
     id="compliance-gap",
     title="Compliance gap check",
     summary="Triage your GDPR or HIPAA answers and incident deadlines against a short requirement table.",

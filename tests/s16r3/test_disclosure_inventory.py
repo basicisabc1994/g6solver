@@ -47,17 +47,21 @@ def test_all_receipt_consumers_render_snapshots_and_no_live_receipt_checks_remai
         # the end-of-task card's poll refresh (f7639fc9): it detaches the finished reply, then adds the card's fields
         'workflow.py:finishing.refresh'}
     assert {site for site, calls in found.items() if 'read_retained' in calls} == {
-        'completion_loop.py:_load', 'completion_loop.py:read_report', 'review_loop.py:_asked', 'digest.py:read',
-        'completion_hook.py:_task',
+        # R3: the lane moved the retained-state read into _retained_state and added
+        # _same_prompt's checked task read; each successor is inventoried explicitly.
+        'completion_loop.py:_retained_state', 'completion_loop.py:read_report', 'review_loop.py:_asked', 'digest.py:read',
+        # Round-7 B7: the matching finished-state loader checks the report
+        # projection's saved hash before replay can replace that projection.
+        'completion_loop.py:_load',
+        'completion_hook.py:_task', 'completion_hook.py:_same_prompt',
         # Wave 4: exact-task premortem bytes are admitted only against their completion digest, then their saved
         # source custody is recorded before they become non-normative Stop-review input.
         'premortem_store.py:load'}
     assert {site for site, calls in found.items() if 'write_retained' in calls} == {
         'completion_loop.py:_save', 'review_loop.py:_asked', 'digest.py:write',
-        'completion_hook.py:_record', 'completion_hook.py:_again',
-        # ed652bc3: on_prompt's write of the joined task to task.json moved, unchanged, into _prompt_dispatch, which
-        # holds the session's one-prompt lock around it
-        'completion_hook.py:_prompt_dispatch',
+        'completion_hook.py:_record',
+        # Prompt recovery and completion publication now delegate retained writes to their named owners.
+        'completion_hook.py:_recover_join_task', 'completion_record.py:write_retained',
          'probe_custody.py:_publish',
         # Wave 4: operational proposal state, under the writer lock; no answer or confirmed standard is written.
         'premortem_store.py:save'}
@@ -88,6 +92,9 @@ def test_retained_producers_and_handoffs_are_inventoried():
                     readers[path.name + ':' + node.name] = methods
     assert readers == {'review_loop.py:_asked': {'read_text'}, 'mission.py:submit': {'read_bytes'},
                        'mission.py:work': {'read_bytes'},
+                       # Merged learning-lane submission previews hash the changed repository bytes
+                       # before the dialog; the grant names this exact tree, as submit does.
+                       'mission.py:_patch_execution': {'read_bytes'},
                        # Re-derived on the 0.3 integration line, each classified: G6's own saved review reply, read
                        # only when bound to the task (g6_confirm_behaviour declares source:jobs) and its digest check;
                        'behaviour.py:_review_candidates': {'read_bytes'}, 'review_binding.py:matches': {'read_bytes'},

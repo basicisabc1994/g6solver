@@ -33,7 +33,9 @@ def test_completed_review_keeps_granted_report_but_never_relabels_replacements(t
         cloud.record_sources((source,))
         token = loop._SOURCE_STATE.set(capture)
         try:
-            loop._finish(folder, {'sets': {}}, 'SHARED_COMPLETED_REPORT', ending='clean')
+            # Checked finishes bind to this exact repository, task and base; an unbound legacy fixture is not a finish.
+            loop._finish(folder, {'sets': {}}, 'SHARED_COMPLETED_REPORT', ending='clean',
+                         binding=loop._task_binding(repo, task, 'HEAD'))
         finally:
             loop._SOURCE_STATE.reset(token)
     if change == 'report':

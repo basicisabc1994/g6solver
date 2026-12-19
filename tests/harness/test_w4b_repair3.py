@@ -31,7 +31,7 @@ def test_accepted_prompt_survives_prior_task_finish_and_late_event(tmp_path, mon
     monkeypatch.setattr(hook, "_task", lambda *args: dict(stored))
     monkeypatch.setattr(hook, "_here", lambda *args: (tmp_path, "fixture-base"))
     monkeypatch.setattr(hook, "_hint", lambda *args: "")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(loop, "_patch_now", lambda *args: digest("checkpoint"))
     # This lane keeps frame/index/event storage real; installation hashing is unrelated.
     monkeypatch.setattr(sf.Frame, "snapshot", lambda *args: None)

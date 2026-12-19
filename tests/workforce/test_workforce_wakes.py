@@ -14,6 +14,8 @@ so. Offline, temp dbs, fake components.
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -239,9 +241,12 @@ def test_a_submission_landing_while_the_runner_decides_to_wait_never_strands_the
     monkeypatch.setattr(service.wakes, "wait", chat_submits_first)
     service.step(mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.missions.get(mid)["status"] == "active" and service.wakes.armed(mid) == []
     final = rig.runtime(T0).run(mid)
     assert (final["status"], final["completion_state"]) == ("done", wc.VERIFIED)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_submission_that_finds_the_mission_gone_waiting_under_it_wakes_it_and_lands(rig, monkeypatch):
@@ -259,9 +264,12 @@ def test_a_submission_that_finds_the_mission_gone_waiting_under_it_wakes_it_and_
     monkeypatch.setattr(chat, "awaiting", then_the_service_waits)
     chat.submit(mid, "sum", {"total": 6})
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.missions.get(mid)["status"] == "active"
     final = rig.runtime(T0).run(mid)
     assert (final["status"], final["completion_state"]) == ("done", wc.VERIFIED)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_submission_raced_again_between_its_wake_and_its_attempt_still_lands(rig, monkeypatch):
@@ -281,9 +289,12 @@ def test_a_submission_raced_again_between_its_wake_and_its_attempt_still_lands(r
     monkeypatch.setattr(chat.wakes, "fire_submission", fire_then_the_service_waits_again)
     chat.submit(mid, "sum", {"total": 6})
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert raced == ["waiting"] and rig.missions.get(mid)["status"] == "active"
     final = rig.runtime(T0).run(mid)
     assert (final["status"], final["completion_state"]) == ("done", wc.VERIFIED)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_submission_a_waiting_mission_is_not_waiting_for_is_refused_and_changes_nothing(rig):
@@ -331,10 +342,13 @@ def test_a_crash_mid_wake_changes_nothing_and_the_next_runner_wakes_it(rig, monk
     with pytest.raises(SystemExit):
         rig.runtime(LATER).run(mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.missions.get(mid)["status"] == "waiting" and len(rig.runtime(T0).wakes.armed(mid)) == 1
     assert "wake" not in _kinds(rig, mid)
     final = rig.runtime(LATER + timedelta(minutes=5), holder="runner:b").run(mid)
     assert (final["status"], final["completion_state"]) == ("done", wc.VERIFIED)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_runner_that_lost_its_lease_cannot_fire_a_wake(rig):

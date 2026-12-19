@@ -35,17 +35,16 @@ _TRANSIENT_WORDS = ("rate limit", "rate_limit", "ratelimit", "too many requests"
 
 
 def is_transient_provider_error(error: object) -> bool:
-    """Whether ``error`` is a rate limit or request timeout: an HTTP ``status_code`` (or ``http_status``) settles it;
-    otherwise its words do."""
+    """Whether ``error`` is a rate limit or request timeout: an integer HTTP ``status_code`` (or ``http_status``, or a
+    refusal's ``detail["status_code"]``) settles it; otherwise its words do, as at the base (a refusal led by the rate
+    limit code says ``rate_limit``; rate limits known only by a provider's words stay transient)."""
     if error is None:
         return False
-    for attr in ("status_code", "http_status"):
-        value = getattr(error, attr, None)
-        if value is not None:
-            try:
-                return int(value) in _TRANSIENT_STATUS
-            except (TypeError, ValueError):
-                continue
+    detail = getattr(error, "detail", None)
+    for value in (getattr(error, "status_code", None), getattr(error, "http_status", None),
+                  detail.get("status_code") if isinstance(detail, dict) else None):
+        if type(value) is int:
+            return value in _TRANSIENT_STATUS
     text = str(error).lower()
     return any(word in text for word in _TRANSIENT_WORDS)
 

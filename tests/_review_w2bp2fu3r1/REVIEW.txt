@@ -1,0 +1,226 @@
+1. VERDICT
+
+Changes requested at 696883e9. Three reproduced gaps against the stated
+construction-to-pre-link window and R1 recording ruling. F1 and F2 remain
+at both comparison revisions. F3 is a new discard-persistence path; older
+revisions fail its prerequisite late-ambiguity assertion instead.
+
+Reviewer-written evidence: 28 adversarial nodes fail at the head, 64
+acceptance nodes pass. All 28 adversarial nodes also fail at 6e726bf9 and
+af4c2b6c, with the F3 qualification below. Every head failure reaches a
+behavioral assertion, not fixture setup, an import error or a timeout.
+
+The named-revision runner loads archived production, asserts production
+imports come from that snapshot, and isolates homes and temporary files
+under this review folder. Each node, including fixtures, has a 90-second
+process watchdog; each outer invocation has a 1200-second bound. No new
+MCP tool, network call, model/provider call, git commit or production edit
+was used. All edits and generated state are under this review folder.
+
+2. FINDINGS
+
+F1 [must-close] Decisions appended during the opening baseline read are
+excluded from the claimed construction-to-link uniqueness window.
+
+Representative node:
+tests/_review_w2bp2fu3r1/test_adversarial.py::test_decision_during_opening_read_is_inside_construction_window[slow-trained-mcp]
+
+Failure: test_adversarial.py:121, the assertion that no review_invoked
+exists. Diagnostic: "decision written during construction was treated as
+past history"; the reply keeps trained/fast/measured_cost and a link.
+
+Cause at the head: src/g6/harness/session_frame.py:411-413 reads the
+opening store after construction has started, then treats every returned
+id as past history. src/g6/harness/trained_route.py:211 excludes those ids
+from both checks. A decision appended while that initial read is in
+progress is therefore invisible to both the acknowledgement count and
+the final count, even with the same task/run/session/invocation.
+
+The probe appends a schema-valid mode using the production typed writer
+from inside the constructor's first events() call, before that call reads
+the actual chain. The reader still returns the real production events;
+no event or count is forged. The existing entry supplies the invocation
+id; the stray competence link deliberately differs, as the field-bearing
+attribution rule requires counting the invocation regardless of that link.
+The normal constructor then writes its own competence and decision.
+All 12 nodes fail: Python/MCP, cold/trained/unavailable-cell, same/opposite
+modes. Unavailable-cell reviews also link both-decision windows, although
+their selected allowance remains slow/invalid.
+
+6e726bf9: FAIL all 12, at the same no-link assertion.
+af4c2b6c: FAIL all 12, at the same no-link assertion.
+On those revisions the first constructor store read is later in control,
+since they have no opening read; the injected decision is still inside
+construction and excluded by their local before-write snapshot.
+This is the beginning of the window, not the excluded post-recheck R3.
+
+F2 [must-close] A failed opening budget snapshot skips the final decision
+check and preserves an unproven route and acknowledgement.
+
+Representative nodes:
+tests/_review_w2bp2fu3r1/test_adversarial.py::test_failed_opening_meter_does_not_skip_final_decision_check[missing-budget-trained-mcp]
+tests/_review_w2bp2fu3r1/test_adversarial.py::test_failed_opening_meter_does_not_skip_final_decision_check[unreadable-chain-trained-mcp]
+
+Failure: test_adversarial.py:19 (called at :76), expected slow but got fast
+with trained/fast/measured_cost. The unavailable-cell variants fail :20:
+the acknowledged mode result is retained instead of becoming unknown.
+
+Cause: src/g6/harness/session_frame.py:511 requires a stored opening
+budget event before calling _mode_is_current at :513. With a missing
+snapshot, neither the final read nor the fallback at :519-525 occurs.
+The no-link condition succeeds, but the slow/not_recorded/warning
+conditions do not. The ordinary cold route remains fast with no route
+warning; the trained route remains trained/fast. The actual meter agrees
+with that fast reply, but both violate the required unknown fallback.
+
+The missing-budget case durably writes a second same-key production mode
+decision at the first budget write, then refuses only that snapshot.
+The unreadable-chain case truncates the real chain just before that
+write; the production writer returns missing. No reader is stubbed in
+either case. The damaged test chain is restored after the review so
+diagnostics can inspect it; it remains unreadable throughout evaluation.
+All 12 nodes fail: both doors and all three route/cell configurations.
+
+6e726bf9: FAIL all 12. af4c2b6c: FAIL all 12. Inherited behavior, still
+outside the claimed repair. These are review-local observation failures,
+not sandbox ACL failures or the excluded policy-read deadline test.
+
+F3 [must-close against R1's recording claim] A failed discard annotation
+silently leaves the fast snapshots recorded without DISCARDED labels.
+
+Representative node:
+tests/_review_w2bp2fu3r1/test_adversarial.py::test_late_discard_annotation_failure_is_visible[raises-mcp]
+Also [false-mcp] and both Python variants (four nodes).
+
+Failure: test_adversarial.py:156:
+  assert all(e.event_id in discarded for e in fast)
+  AssertionError: fast meter remains recorded without DISCARDED
+
+Cause: src/g6/harness/session_frame.py:475 ignores annotate's returned
+False, and :481-482 suppresses its exceptions. The replacement at :522
+then proceeds regardless of whether the old snapshots were marked.
+
+The late duplicate is a real production append at the opening budget
+write. Only the annotation persistence seam is faulted (OSError or False).
+The route correctly becomes slow/not_recorded, uses the slow ceilings,
+has no link, and emits the existing ignored-ack warning. Nevertheless,
+the store retains both fast and slow meter ids with no discard labels
+for the fast snapshots. This contradicts the explicit "recorded as
+DISCARDED" part of R1. It does NOT demonstrate a second request, runner
+spend, or a consumer actually summing both meters; no such claim is made.
+If failed optional correction persistence is to be allowed, it needs an
+explicit limit to the current unqualified R1 recording ruling.
+
+6e726bf9: FAIL all four earlier at :19, because late ambiguity is not
+detected and the fast route remains. af4c2b6c: the same. Those revisions
+have no discard/swap path, so they cannot isolate this new annotation
+failure. The head reaches and fails the discard assertion itself.
+
+3. ANSWERS TO (a)-(f)
+
+(a) The full literal window is not enforced: F1 misses decisions during
+the opening read, and F2 makes the final read conditional on another
+optional observation's success. Between the completed baseline and the
+competence write, 12 independent new nodes pass; they inject before the
+production competence append and check no link, slow ceilings,
+not_recorded and the warning. The prior 24 competence-time and 12 late
+nodes pass, as do the unavailable-cell, duplicate/opposite-mode and
+single-event checks in the earlier reviews. Normal one-own-decision
+reviews link in the acceptance tests. The excluded R3 after-final-read
+interval is not a finding here.
+
+(b) The tested legacy attribution works. Thirty-six new nodes exercise
+duplicates at competence, mode and opening-budget writes. A no-field
+decision naming this review's actual competence makes it unknown;
+foreign or missing competence links are ignored and the review keeps
+its own route/link. Eight more nodes acknowledge a fresh legacy event
+with a copied real past competence id or no competence field: none can
+authorize this review's route/link. Prior review 3's four concurrent
+legacy nodes pass with distinct real competence records. A second
+writer copying this review's actual competence id deliberately causes
+ambiguity under the approved value-based attribution rule; it does not
+authenticate the writer's origin. No contrary ownership claim is made.
+
+(c) The ordinary late swap passes the repair's meter test: the fast
+snapshots have discard labels, only the slow meter remains effective
+under that test's label filter, and the reply/ceilings/warning agree.
+F3 shows the label guarantee is not resilient to correction-write
+failure. That test also computes "effective" itself by removing labelled
+ids; it is not evidence of a production consumer doing the same. No
+double spend, later-review allowance reuse or production summation of
+discarded review meters was reproduced. F2 preserves the wrong route
+and allowance together rather than producing a route/ceiling mismatch.
+
+(d) The owning-invocation repair is supported within the exercised scope.
+New tests use the actual Jobs.start copy_context path and asyncio task
+inheritance, open a new entry, check a separate slow route/link, then
+check the parent's fast meter and true nesting are restored. All four
+pass. Repair coverage confirms same-entry/entry-less nesting and
+sequential windows; new tests also reject re-entry after exit. Prior
+review 3's inherited worker/new-entry tests pass. The excluded entry-less
+parent reuse and shared-entry cross-context R4/R5 cases are not findings.
+
+(e) Past-record routing remains supported by unchanged repair3c2 and
+the focused lane. Four new disk cases retain a prior fast decision,
+then route/link a distinct later slow review, both with and without an
+entry. The focused files containing the 198/172/68/28 past-record nodes
+were included in the 20-file lane run. _record_invocation and the
+single-event attribution checks are unchanged in the diff.
+
+(f) Repair1's 22 nodes, repair3c2's 20 nodes, and all 102 fu2-review-3
+nodes pass together (144). Repair1 tests legacy ambiguity only during
+the competence write, and its late test assumes both a stored opening
+budget and successful annotation persistence. It cannot expose F1/F2/F3.
+Its legacy memory sink and scripted evaluation are useful consumer
+tests; its disk probes restore production persistence. The independent
+tests here retain those same explicit fixture boundaries.
+
+Broader regression evidence, with exact file lists in regression-files.txt:
+- 20 prior-review files: 904 passed, 28 skipped, four stated-limit nodes
+  deselected, four failures and 26 setup errors. Two failures are the
+  declared prerequisite raises cases; two are sandbox diagnostics below.
+- 20 lane/control/session files: 1052 passed, 45 skipped, 34 setup errors
+  at the existing real-binding fixture. No behavioral failure there.
+The focused run is a subset of these regression runs, not extra nodes.
+No previously passing executed regression node newly failed. This is not
+an all-green binding/integration claim. I did not rerun the unrelated
+core/e2e suites for which the task supplied the outside ops comparison.
+
+4. UNREPRODUCED SUSPICIONS
+
+No additional source-only suspicion is promoted to a finding. In
+particular, F3 does not establish double spending or a downstream reader
+counting discarded snapshots. End-to-end connected MCP transport
+cancellation is not established by local synchronous stop injections;
+the existing stop-regression nodes passed.
+
+5. TESTS THE SANDBOX STOPPED
+
+No reviewer-written test was sandbox-stopped or timed out.
+
+Prior diagnostics hit WinError 5 in production temporary git hooks
+creation/cleanup and then RepoRefused:
+- tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+- tests/_review_w2bp2fu2/test_sandbox.py::test_bind_setup_diagnostic
+
+26 nodes in tests/_review_w2bp2r1/test_consumer.py fail setup at :82
+(no workflow binding), and 34 in tests/harness/test_session_frame.py
+fail setup at :271 for the same binding prerequisite. Exact nodes and
+diagnostics are kept in regression-prior.txt and regression-lane.txt.
+These tests are unchanged and are not reported as product findings.
+The 73 skips include fixtures requiring prohibited git commits and
+platform cases; no git commit was made, including inside snapshots.
+
+REPRODUCTION AND LOGS
+
+python tests/_review_w2bp2fu3r1/run_review.py 696883e9 tests/_review_w2bp2fu3r1/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu3r1/run_review.py 696883e9 tests/_review_w2bp2fu3r1/test_acceptance.py -q --tb=short
+python tests/_review_w2bp2fu3r1/run_review.py 6e726bf9 tests/_review_w2bp2fu3r1/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu3r1/run_review.py af4c2b6c tests/_review_w2bp2fu3r1/test_adversarial.py -q --tb=short
+
+head-own.txt: 28 failures and the first 56 acceptance passes.
+acceptance-head.txt: all 64 acceptance nodes in the final file pass.
+base-own.txt and initial-own.txt: 28 failures at each comparison revision.
+focused.txt: 144 passes. regression-prior.txt and regression-lane.txt:
+the broader results above. Logs have workstation identities redacted.
+Snapshots, archives and runtime folders remain under this review folder.

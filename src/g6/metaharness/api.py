@@ -13,7 +13,6 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import json
 import hashlib
-import re
 import time
 import uuid
 import threading
@@ -32,6 +31,8 @@ from g6.core.adaptation_gate import is_automated
 from g6.core.ledger import LedgerError, digest
 from g6.core.llm import LLMError
 from g6.core.guidance_builders import envelope_fields, warning_card
+from g6.core.principals import same_principal
+from g6.core.refusals import code_of
 from g6.core.storage import g6_home, state_path
 from g6.harness import Memory, run
 from g6.integrity import build_manifest, manifest_sha256
@@ -66,10 +67,14 @@ from g6.metaharness.schema import (
     Profile,
     Proposal,
     Workflow,
+    DATA_CAP_BYTES,
+    canonical_bytes_size,
     parse_profile,
     profile_diff,
 )
-from g6.metaharness.store import APPROVED_KINDS, ProfileStore, RunLedger, _resolve
+from g6.metaharness.store import (
+    APPROVED_KINDS, ProfileStore, RunLedger, RetainedRecordTooLarge, _check_raw_records, _resolve,
+)
 
 #: The code that judges a change: pinned at confirmation, compared before every decision (MH-4).
 JUDGING_PATTERNS = ("metaharness/evaluate.py", "metaharness/gate.py", "metaharness/store.py", "metaharness/schema.py",
@@ -171,8 +176,9 @@ def recorded_versions(store: ProfileStore, workspace: Path) -> list[dict]:
     last is the head a harness on it runs (``MetaHarness._head``), read here by anything that must name it without one."""
 
     try:
-        recorded = {(int(number), str(profile)) for number, profile in
-                    _decode_json(versions_path(workspace).read_text(encoding="utf-8"))}
+        recorded = {(int(row[0]), str(row[1])) for row in
+                    _decode_json(versions_path(workspace).read_text(encoding="utf-8"))
+                    if isinstance(row, list) and len(row) in (2, 3)}
     except (OSError, ValueError, TypeError, RecursionError, MemoryError):
         recorded = set()
     return [row for row in store.versions() if (row["version"], row["profile_digest"]) in recorded]
@@ -195,6 +201,15 @@ def _write_state(target: Path, data: Any) -> None:
         Path(name).unlink(missing_ok=True)
 
 
+class _UnavailableRunLedger(RunLedger):
+    """An empty, memory-only read view for a harness without a usable ledger."""
+
+    @staticmethod
+    def _rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str], dict]) -> list[str]:
+        # Every RunLedger writer uses this validator; no replacement history can be created.
+        return ["the workflow's run ledger is unavailable; writes are refused"]
+
+
 class MetaHarness:
     def __init__(self, workflow: Workflow, factory: ExecutorFactory | None, workspace: Path, *,
                  theories: TheoryStore | None, clock: Callable[[], float],
@@ -211,15 +226,18 @@ class MetaHarness:
         self._reports: dict[str, EvaluationReport] = {}
         self._decisions: dict[str, GateDecision] = {}
         self.store: ProfileStore | None = None
-        self.ledger: RunLedger | None = None
+        self.ledger: RunLedger = _UnavailableRunLedger()
         self._online: Strategy | None = None
+        retained_limits = {}
         if not problems:
             workspace.mkdir(parents=True, exist_ok=True)
             try:
                 self.store = ProfileStore(workspace / "store.jsonl")
                 self.ledger = RunLedger(workspace / "ledger.jsonl")
             except LedgerError as exc:   # a row breaks the store's rules, as a forged profile row does (I1): nothing runs
-                self.store = self.ledger = None
+                self.store = None
+                if isinstance(exc, RetainedRecordTooLarge):
+                    retained_limits = {"measured_bytes": exc.measured_bytes, "cap_bytes": exc.cap_bytes}
                 problems.append((WORKFLOW_INVALID, f"the workflow's store or run ledger does not verify ({exc}); "
                                  f"remove its workspace ({workspace}) if you did not make it"))
             else:
@@ -227,7 +245,7 @@ class MetaHarness:
             self._problems = problems
         code, why = problems[0] if problems else ("G6_E_META_READY", "")
         self.envelope = (_blocked(code, "; ".join(p for _, p in problems), "Fix the workflow; then adapt again.",
-                                  problems=[{"code": c, "problem": p} for c, p in problems])
+                                  problems=[{"code": c, "problem": p} for c, p in problems], **retained_limits)
                          if problems else
                          _envelope("qualified-draft", "G6_E_META_READY", "the workflow is valid; a person confirms it next",
                                    next_action="mh.confirm(accepted_by='<your name>')",
@@ -327,9 +345,18 @@ class MetaHarness:
     def _record(self, number: int) -> None:
         """Record the store's version ``number`` under G6's state folder (``versions_path``); ``OSError`` when the
         record cannot be written."""
-        _write_state(versions_path(self.workspace), sorted(
-            {(row["version"], row["profile_digest"]) for row in self._ours()}
-            | {(number, self.store.versions()[number]["profile_digest"])}))
+        path = versions_path(self.workspace)
+        try:
+            previous = _decode_json(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, TypeError, RecursionError, MemoryError):
+            previous = []
+        if not isinstance(previous, list):
+            previous = []
+        # Retain the original anchors verbatim: recording a later version must never bless an edited older row.
+        retained = [row for row in previous if isinstance(row, list) and len(row) in (2, 3)
+                    and row[0] != number]
+        version = self.store.versions()[number]
+        _write_state(path, [*retained, [number, version["profile_digest"], digest(version)]])
 
     def _approved_here(self, version: int) -> bool:
         """Whether ``version`` is a version a person approved here: an initial or activated version G6 recorded."""
@@ -367,6 +394,10 @@ class MetaHarness:
         in this workspace, rebuilt and checked against its digest. A rebuilt proposal is validated as a new one is; a
         rebuilt decision must match the report and proposal it names and be what the gate decides on them now (review
         B2-I1). ``(None, why)`` when there is none, or it does not check out."""
+        if self.ledger is not None:
+            # Before even retrieving a decoded copy or consulting the cache,
+            # measure the raw complete retained rows, including ignored metadata.
+            self.ledger.check_raw_records()
         held = {"proposal": self._proposals, "report": self._reports, "decision": self._decisions}[kind]
         if ident in held:
             return held[ident], ""
@@ -374,7 +405,15 @@ class MetaHarness:
         if self.ledger is None or not self.ledger.has(row, ident):
             return None, f"no {kind} with the digest {ident!r} is recorded in this workspace"
         try:
-            found = _rebuilt(kind, self.ledger.get(row, ident))
+            body = self.ledger.get(row, ident)
+            # Include retained metadata that reconstruction deliberately ignores.
+            # On-disk raw rows have already passed the pre-reconstruction guard.
+            measured = canonical_bytes_size(body)
+            if measured > DATA_CAP_BYTES:
+                raise RetainedRecordTooLarge(measured)
+            found = _rebuilt(kind, body)
+        except LedgerError:
+            raise
         except (KeyError, TypeError, ValueError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")
@@ -415,6 +454,10 @@ class MetaHarness:
             return False
         from g6.core.ledger import _file_head
 
+        # _file_head decodes the tail too. Check raw rows before either the
+        # head probe or the subsequent reload of an already open handle.
+        for name in ("store.jsonl", "ledger.jsonl"):
+            _check_raw_records(self.workspace / name)
         try:
             return any((_file_head(self.workspace / name) or "") != head for name, head in (
                 ("store.jsonl", self.store.head_hash()), ("ledger.jsonl", self.ledger.head())))
@@ -502,25 +545,28 @@ class MetaHarness:
                          next_action="Inspect the confirmed workflow, then propose a candidate and request a bounded evaluation.", workflow_digest=digest_now, judging_sha256=judging,
                          held_out_digest=self.workflow.suite.digest("held_out"), head_version=version,
                          head_profile=profile.digest(), accept_risky=self.workflow.accept_risky,
-                         identity="accepted_by is recorded as given", **extra)
+                         identity="accepted_by is recorded as given and is not authenticated", **extra)
 
     @_serialized
     def candidate(self, profile: Profile | Mapping[str, Any], *, proposer: str, strategy: str = "hand-written",
                   claim: Mapping[str, str] | None = None, source_run_ids: tuple[str, ...] = (),
                   parent_digests: tuple[str, ...] = ()) -> dict[str, Any]:
-        """A proposal from a hand-written (or agent-written) profile; Phase 2 adds proposer strategies."""
+        """A proposal from a hand-written (or agent-written) profile; omitted mapping routing keeps the active routes."""
         refused = self._refusal()
         if refused:
             return refused
         parsed, why = parse_profile(profile)
         if parsed is None:
             return _blocked(SCHEMA, f"not a profile: {why}", "Use only the profile's acting fields.")
+        _, base = self._head()
+        if isinstance(profile, Mapping) and "routing" not in profile:
+            # Resolve this optional field before validation and persistence; explicit routes still stand on their own.
+            parsed = parsed.model_copy(update={"routing": dict(base.routing)})
         problems = parsed.problems_for(self.workflow) + self._artifact_problems(parsed)
         if problems:
             return _blocked(SCHEMA, "; ".join(p for _, p in problems), "Fix the profile.")
         if not proposer.strip():
             return _blocked(SCHEMA, "a proposal needs a proposer identity")
-        _, base = self._head()
         proposal = Proposal(base.digest(), parsed, proposer, strategy, dict(claim or {}), tuple(source_run_ids),
                             profile_diff(base, parsed), parent_digests or (base.digest(),))
         self._proposals[proposal.digest()] = proposal
@@ -567,9 +613,9 @@ class MetaHarness:
         try:
             raw = list(strategy.propose(view, runner))
         except LLMError as exc:
-            why = str(exc)          # the code its words name: the first word that is a G6 code by G6's own rule
-            code = next(filter(ERROR_CODE_PATTERN.match, re.findall(r"\w+", why)), None)
-            return _blocked(code or "G6_E_META_MODEL_FAILED", why, why)
+            why = str(exc)          # its declared code, or the one leading its words, by G6's own rule
+            code = code_of(exc)
+            return _blocked(code if ERROR_CODE_PATTERN.match(code) else "G6_E_META_MODEL_FAILED", why, why)
         except Exception as exc:  # noqa: BLE001 - a failing strategy proposes nothing; it never raises through
             why = f"{type(exc).__name__}: {exc}"
             plan = recovery.for_proposal(why, ())
@@ -785,7 +831,7 @@ class MetaHarness:
         who = accepted_by.strip()
         if not who or is_automated(who):
             return _blocked(APPROVAL_REQUIRED, "a person must accept the change (no empty or auto: name)")
-        if who.lower() == decision.proposer.strip().lower():
+        if same_principal(who, decision.proposer):
             return _blocked(APPROVER_IS_PROPOSER, "the person accepting a change cannot be its proposer")
         version, base = self._head()
         if base.digest() != decision.base_digest or self.workflow.digest() != decision.workflow_digest:
@@ -808,7 +854,9 @@ class MetaHarness:
         try:
             number = self._append("activate", proposal.candidate, at=_now(), accepted_by=who,
                                   decision_digest=decision.digest(), proposer=decision.proposer,
-                                  ledger_head=self.ledger.head(), snapshot=snap)
+                                  ledger_head=self.ledger.head(), snapshot=snap,
+                                  project_id=confirmations_path(self.workspace).stem,
+                                  workflow_digest=self.workflow.digest())
         except (LedgerError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")
@@ -820,7 +868,7 @@ class MetaHarness:
         return _envelope("qualified-draft", "G6_E_META_ACTIVATED", f"version {number} is active",
                          next_action="Live runs now use it; the monitor compares it with the previous version.",
                          head_version=number, head_profile=proposal.candidate_digest, snapshot=snap,
-                         identity="accepted_by is recorded as given")
+                         identity="accepted_by is recorded as given and is not authenticated")
 
     def _snapshot(self, number: int) -> str:
         home = g6_home()
@@ -1078,11 +1126,16 @@ class MetaHarness:
             return _envelope("qualified-draft", "G6_E_META_MONITOR", "no live drift detected", audit=summary, observations=observations, promotion=promotion,
                              next_action="Keep running; the monitor compares a share of runs with the previous version.")
         target = self.store.versions()[previous]
+        from g6.metaharness.credit_ledger import CreditHistoryUnavailable
+
         try:
             number = self._append("demote", self.store.profile(target["profile_digest"]), at=_now(),
                                   accepted_by="monitor", target_version=previous, ledger_head=self.ledger.head(),
                                   reason=f"drift: mean difference {verdict.mean_difference} over "
                                          f"{verdict.pairs} audited runs > {verdict.threshold}")
+        except (CreditHistoryUnavailable, OSError):
+            return _blocked(WORKFLOW_INVALID, "demotion history could not be fully recorded; approval credit is unavailable",
+                            "Restore readable host credit history before retrying; unknown history earns no credit.")
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
         try:
@@ -1311,7 +1364,7 @@ class MetaHarness:
         assumed = [
             "live tasks resemble the suite (stationarity, KS A1)",
             "the held-out answers are right, and the oracle reads them correctly",
-            "accepted_by names the person who accepted (recorded as given)",
+            "accepted_by records the stated identity; it is not authenticated",
             f"the held-out split is {self.workflow.suite.provenance.get('held_out', 'caller')}-authored",
         ]
         return _envelope("qualified-draft", "G6_E_META_REPORT", "what this meta-harness has shown",

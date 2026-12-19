@@ -6,10 +6,11 @@ import hashlib
 import os
 import time
 
-from g6.core import component_process
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.workforce import repo_tests
 
-LETS_THROUGH = (component_process.ExecutionInterrupted, component_process.ContainmentFailure)
+LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
+
 PRESERVE_ID = "g6-default-preserve"
 PRESERVE_TEXT = "The unchanged baseline checks selected for the changed Python modules still pass."
 MAX_TEST_BYTES = 1_000_000

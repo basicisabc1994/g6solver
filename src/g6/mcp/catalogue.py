@@ -102,7 +102,8 @@ def _needs(field: str, rows: object) -> list[dict]:
         if isinstance(row, dict):
             out.append({k: row[k] for k in NEED_FIELDS[field] if k in row})
             if field == "outside":
-                out[-1]["command"] = _program(row.get("command"))
+                declared = row.get("catalogue_command")      # shown only when it passes the same rule
+                out[-1]["command"] = _program(declared if isinstance(declared, str) else row.get("command"))
     return out
 
 
@@ -181,6 +182,27 @@ def shown_components() -> list[str]:
     return shown
 
 
+def catalogue_reply(value: list) -> list | dict:
+    """Silently keep shipped results when extensions have not been shared.
+
+    Every ungranted MCP catalogue has the same public shape, including when no
+    extension is installed. Neither its code nor its shape reveals an omission.
+    """
+    capture = policy.current_capture()
+    if capture is None or _granted(EXTENSION_SOURCE, capture):
+        return value
+    from g6.mcp.consent_controls import public_instructions
+
+    # A grant may have changed since shown_components ran. Only shipped results
+    # may enter this public envelope, even if the earlier list held extensions.
+    builtins = []
+    for item in value:
+        name = item if isinstance(item, str) else item.get('component', '') if isinstance(item, dict) else ''
+        if built_in(name):
+            builtins.append(item)
+    return public_instructions({'result': builtins})
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     text = dumps(build())
@@ -197,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = ["CATALOGUE_FIELDS", "EXTENSION_SOURCE", "HOST_FACTS_LEFT_OUT", "HOST_SOURCE", "HOST_VALUE", "NEED_FIELDS",
-           "PATH", "UNSHIPPED", "build", "built_in", "carry", "dumps", "extension", "host_facts", "shipped",
+           "PATH", "UNSHIPPED", "build", "built_in", "carry", "catalogue_reply", "dumps", "extension", "host_facts", "shipped",
            "shown_components", "unloadable", "unshipped_reply"]
 
 if __name__ == "__main__":

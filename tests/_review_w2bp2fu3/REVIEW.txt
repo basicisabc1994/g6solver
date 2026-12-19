@@ -1,0 +1,169 @@
+Adversarial follow-up review 3: f07e3c20..48eecf00
+
+1. Verdict
+
+Request changes: two must-close acknowledgement/audit gaps reproduced through
+both Python and MCP, plus one reproduced limit on the universal FAST wording.
+All three also fail on f07e3c20; they are not presented as newly introduced
+failures. Hash failure's new FAST behavior does differ from the base's silent
+SLOW fallback.
+
+Fresh independent suite at 48eecf00: 20 failed, 122 passed (142 nodes).
+Same suite at f07e3c20: 100 failed, 42 passed. The extra base failures concern
+cancellation status or missing read-back/exception-clock behavior, which pass
+at head and are not findings against it.
+
+Production is extracted with git archive from the named commit. Only review
+support is copied into the snapshot. Actual policy and calibration decoding,
+routing, schema validation/read-back, budgets, full replies and MCP compaction
+run production. The disk fixture restores the production typed writer and uses
+a real ProjectRecord. Evaluation and explicitly named faults are scripted.
+Every node has a 90-second process watchdog. All generated files/homes are
+under this folder. No commits, network, provider programs or model calls.
+
+Rerun, with the test file explicitly named:
+  python tests/_review_w2bp2fu3/run_review.py 48eecf00 tests/_review_w2bp2fu3/test_adversarial.py -q --tb=short
+  python tests/_review_w2bp2fu3/run_review.py f07e3c20 tests/_review_w2bp2fu3/test_adversarial.py -q --tb=short
+
+2. Findings
+
+All nodes below have prefix tests/_review_w2bp2fu3/test_adversarial.py::
+
+F1 [P2, must-close under the stated exactly-one-cold-event ruling]
+Hashing failure applies FAST without any mode_selected audit event.
+
+Nodes: test_hash_failure_has_exactly_one_cold_mode_event[before-python],
+[before-mcp], [deadline-python], [deadline-mcp].
+Failure: test_adversarial.py:35, assert len(selected) == 1; actual 0.
+At head, the diagnostic shows cold_rule/fast/unreadable (before expiry) or
+cold_rule/fast/deadline (at expiry), and the actual allowance is fast. There is
+no mode_selected or linked review_invoked. The other cold fallback cases write
+one mode event, so the failure is specific to the _HashFailure exception path.
+Cause: src/g6/harness/trained_route.py:284-289 bypasses the mode write and
+returns (mode, None); src/g6/harness/session_frame.py:395-403 then applies that
+unaudited mode. The routing reason remains stable and nothing is trained.
+Base: all four fail at the same event-count assertion, but route is absent and
+allowance stays slow because the unhandled hash exception is swallowed outside
+the reader. Thus the audit absence predates this range; unaudited FAST is new.
+
+F2 [P2, must-close]
+A failed pre-write record read bypasses cold mode acknowledgement read-back.
+An unbacked id or an earlier review's real id can lower the allowance to FAST
+and be linked by a new review_invoked without a current mode_selected event.
+
+Nodes: test_unreadable_cold_ack_store_cannot_change_allowance[unbacked-python],
+[unbacked-mcp], [previous_review-python], [previous_review-mcp].
+Failure: test_adversarial.py:76, expected cold_rule/slow/not_recorded; actual
+cold_rule/fast/invalid. The assertion diagnostic also shows scope.mode=fast,
+Ceilings(seconds=60, requests=2, runs=6), a retained mode result and invocation.
+The preceding assertion confirms no new mode_selected was stored.
+Fixture: invalid actual policy bytes produce a cold decision; the record reader
+raises after the real competence append. Only the mode append returns an
+unbacked identified acknowledgement or a prior review's genuine acknowledgement,
+without performing a write. Production read-back is never monkeypatched.
+Cause: src/g6/harness/trained_route.py:311 trusts _identity(result) when
+_record_ids returned None, instead of requiring _recorded. This grants more
+trust when the store is unreadable. Schema, current-review identity and payload
+cannot be established on that branch.
+Base: all four fail with the same FAST/invalid behavior. This is a remaining
+gap in the global acknowledgement ruling, not a new regression. Trained-mode
+acknowledgement read-back still rejects these fault classes in the prior tests.
+
+L1 [reproduced limit; inherited cold rule, not a new regression]
+The universal statement 'every cold fallback routes FAST' does not hold for
+high-risk or novel cells. Reply, allowance and exactly one event all agree on
+SLOW. This is not a missing/duplicate event or cross-surface disagreement.
+
+Nodes: test_every_unusable_policy_fallback_is_fast with the Cartesian product
+[missing,invalid,unreadable]-[high_risk,novel]-[python,mcp] (12 nodes), e.g.
+test_every_unusable_policy_fallback_is_fast[unreadable-high_risk-mcp].
+Failure: test_adversarial.py:137, expected ('fast','fast','fast'); actual
+('slow','slow','slow'), choice_reason='risk' or 'novelty'.
+Cause: src/g6/harness/trained_route.py:305 delegates to
+src/g6/harness/control_data.py:142-148, which deliberately retains those SLOW
+exceptions. No policy mounted also retains those exceptions. Therefore this is
+a demonstrated limit/conflict in the unconditional FAST wording, rather than
+evidence that unusable policies change the inherited high-risk/novel behavior.
+Base: all 12 fail identically. Under a literal unconditional FAST acceptance
+criterion, all 12 are still red at head.
+
+3. Answers to (a)-(e)
+
+(a) Not universal. F1 has zero events after hashing failure; F2 accepts an
+unproven cold acknowledgement; L1 retains SLOW for high-risk/novel cells.
+Fourteen new medium-risk/seen controls pass for missing paths, wrong-type
+paths, directories, oversized bytes, undecodable bytes, invalid JSON values and
+no mounted policy. Each has one agreeing cold event and FAST allowance (the
+unmounted reply intentionally omits mode_route). Existing tests cover finite,
+non-finite and backward clocks, stale/unadmitted policies, prerequisites and
+replacement between capture/admission/route. They showed no further product
+failure in runnable nodes. Valid captured policy bytes remain the in-flight
+policy; replacement admission bytes cannot authorize that capture.
+
+(b) 108 new stop cases pass at head: KeyboardInterrupt, CancelledError and
+GeneratorExit on both doors, at the source, open, read, close, hash, decode,
+validation, calibration/policy/mode write, their read-back, each of four clock
+checkpoints, and the exception handler's clock. Each re-raises the exact type,
+does not evaluate/return a reply, and finishes its entry cancelled/stopped.
+The 78 non-clock cases also check cleared context, complete JSONL and absence
+of session .part files. Early policy/clock stops record no routing prerequisites
+or mode; whole events written before a read-back stop can remain. Prior fu2
+early-stop snapshot assertions pass. This is boundary fault injection, not
+exhaustive interruption at every instruction inside filesystem primitives.
+
+(c) Deadline precedence, exact candidate/policy/calibration digest binding and
+the trained final acknowledgement checks pass in runnable prior-review and
+lane tests, including old/foreign ids, duplicate ids, sequence collisions,
+rewritten/truncated records and read errors. F2 is the cold acknowledgement
+exception to the global read-back rule.
+
+(d) The repair tests encode F1 rather than catch it:
+test_w2b_p2_fu_repair3c.py::test_hash_failure_keeps_code_without_mode_record
+explicitly expects no mode event or invocation. repair3.py similarly excludes
+hashing failures from its exactly-one assertion. repair3e.py removes the
+record's reader in most rows and uses an independent memory sink, proving event
+ordering/identity there rather than production durability/read-back. Its rows
+never combine an unreadable reader with an unbacked final cold ack (F2).
+All these audit-agreement fixtures use medium risk and a seen cell, so they
+cannot establish the universal FAST wording outside that cell (L1).
+
+(e) All new reproduced issues occur on both doors. Compact MCP preserves the
+route in passing controls. Prior review regression run: 364 passed, 28 skipped,
+4 stated-limit nodes deselected; 26 setup errors plus one diagnostic failure
+were sandbox binding errors described below. Lane/session run: 476 passed,
+30 skipped, 34 bind setup errors. No runnable product regression beyond this
+review's independent findings was reproduced. Skipped commit-based fixtures
+were not rewritten to manufacture passing evidence; memory regression copies
+provided their existing limited coverage.
+
+4. Unreproduced suspicions
+
+No additional defect asserted. Cancellation inside the lower-level fsync,
+replace or partial OS-write primitives was not exhausted; boundary stop tests
+do not prove instruction-by-instruction crash atomicity. Stated limits and
+listed pre-existing failures are not reported as findings.
+
+5. Tests the sandbox stopped
+
+No new independent node was stopped by the sandbox (all 142 ran).
+Existing test_bind_diagnostic_preserves_hidden_sandbox_error in fu1 exposes
+WinError 5 at a production TemporaryDirectory's g6-git-.../hooks, then cleanup,
+ultimately RepoRefused. It fails at both head and base. The diagnostic and logs
+are retained. This prevents real bind in 26 head review-1 consumer nodes and
+34 test_session_frame nodes. The same 34 session-frame setup errors occur at
+base. Base's original consumer fixture used memory and does not require that
+bind, so its passing result is not evidence against the head fixture failure.
+The real ProjectRecord fixture in our new tests avoids checked_repo without
+patching routing, storage writes or read-back.
+
+Action-safety guard also skipped fixture attempts requiring git commit (26
+review-1 disk tests and 30 test_w2b_part2 nodes); the prior-review run had two
+additional fixture/platform skips. No commits were performed. Tests and
+snapshots are retained under this folder. No files elsewhere were edited.
+
+Evidence logs:
+  result-48eecf00a83d-runtime-48eecf00-8882ae89.txt (final new suite)
+  result-f07e3c20ac5c-runtime-f07e3c20-855ec12c.txt (final new suite at base)
+  result-48eecf00a83d-runtime-48eecf00-2ac143cb.txt (prior reviews)
+  result-48eecf00a83d-runtime-48eecf00-7f2421ea.txt (lane/session)
+  result-f07e3c20ac5c-runtime-f07e3c20-48a32214.txt (base bind diagnostics)

@@ -6,8 +6,12 @@ can be resolved from the inspection file without trusting report wording.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import builtins
+import errno
+import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 import re
@@ -31,7 +35,7 @@ def source_digests(root, checks: Iterable[str]) -> dict[str, str]:
         file = check.partition("::")[0]
         path = top / file
         try:
-            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(top):
+            if _fs_probe.is_file(path) and not path.is_symlink() and path.resolve().is_relative_to(top):
                 if file not in files:
                     files[file] = sha256(path.read_bytes())
                 found[check] = files[file]
@@ -42,7 +46,48 @@ def source_digests(root, checks: Iterable[str]) -> dict[str, str]:
     return found
 
 
-def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
+class SourceCapture(dict):
+    """Check identities, with an explicit inventory of links that supplied no content.
+
+    Mapping entries remain check identities for existing callers. ``not_captured``
+    is capture metadata and never contributes invented bytes to those identities.
+    """
+
+    def __init__(self, identities: dict[str, str], not_captured: tuple[dict, ...]):
+        super().__init__(identities)
+        self.not_captured = not_captured
+
+
+class _CaptureProbe:
+    """Only source capture treats a positively named dangling link as having no content."""
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.dangling: set[str] = set()
+
+    def is_file(self, path) -> bool:
+        try:
+            return _fs_probe.is_file(path)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
+        except OSError as failure:
+            if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+                info = _fs_probe.named(path)
+                if info is not None and (stat.S_ISLNK(info.st_mode) or
+                                        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    self.dangling.add(Path(path).relative_to(self.root).as_posix())
+                    return False
+            raise
+
+
+def capture_sources(root, checks: Iterable[str]) -> SourceCapture:
+    probe = _CaptureProbe(root)
+    identities = _capture_sources(root, checks, _fs_probe=probe)
+    return SourceCapture(identities, tuple({"path": path, "reason": "dangling link, not captured"}
+                                           for path in sorted(probe.dangling)))
+
+
+def _capture_sources(root, checks: Iterable[str], *, _fs_probe) -> dict[str, str]:
     """Bind test machinery before execution, without importing repository code.
 
     R3'/R5: follow collection code and every referenced in-repo callable body;
@@ -113,10 +158,10 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
             base = path.parent
             # importlib level 1 is the containing package; each extra level goes up once.
             for _ in range(level - 1):
-                if base == top or not (base / "__init__.py").is_file():
+                if base == top or not _fs_probe.is_file(base / "__init__.py"):
                     raise ValueError("relative import above package")
                 base = base.parent
-            if not base.is_relative_to(top) or not (base / "__init__.py").is_file():
+            if not base.is_relative_to(top) or not _fs_probe.is_file(base / "__init__.py"):
                 raise ValueError("relative import above repository package")
             bases = [base]
         else:
@@ -126,7 +171,7 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
             stem = base.joinpath(*name.split(".")) if name else base
             # Python prefers a regular package over a same-named module.
             for candidate in (stem / "__init__.py", stem.with_suffix(".py")):
-                if candidate.is_file():
+                if _fs_probe.is_file(candidate):
                     found.add(candidate)
                     break
         if len(found) > 1:
@@ -148,7 +193,7 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
         collector = top / file
         conftests = []
         for folder in reversed((collector.parent, *collector.parent.parents)):
-            if folder.is_relative_to(top) and (folder / "conftest.py").is_file():
+            if folder.is_relative_to(top) and _fs_probe.is_file(folder / "conftest.py"):
                 conftests.append(folder / "conftest.py")
 
         def collection_statements(path, tree, bindings):
@@ -195,7 +240,7 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
                 if folder == top or not folder.is_relative_to(top):
                     break
                 initializer = folder / "__init__.py"
-                if initializer.is_file() and initializer != path:
+                if _fs_probe.is_file(initializer) and initializer != path:
                     include(initializer)
             # Module marks apply before function/class arguments are resolved.
             if "pytestmark" in parsed[2]:
@@ -683,7 +728,7 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
                     if folder == top or not folder.is_relative_to(top):
                         break
                     initializer = folder / "__init__.py"
-                    if initializer.is_file():
+                    if _fs_probe.is_file(initializer):
                         pending.append(initializer)
             return not fixture_rebound
 
@@ -926,7 +971,15 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
             return ""
 
     by_file = {n.partition("::")[0]: None for n in checks}
-    by_file = {file: identity(file) for file in by_file}
+    for file in by_file:
+        try:
+            by_file[file] = identity(file)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
+        except OSError:
+            # Discovery (including conftest probes) also belongs to this file's
+            # unknown boundary; one unreadable collector cannot sink other checks.
+            by_file[file] = ""
     return {n: by_file[n.partition("::")[0]] for n in checks}
 
 
@@ -1099,9 +1152,19 @@ def read(repo, task: str, *, note: str = "", origin_kind: str = "", origin_id: s
         project, task_id = identities(repo, task)
         record = ProjectRecord(project)
         rows = record.events(task=task_id)
-        held = bundle([*rows, *record.annotations(task_id)])
+        from g6.harness.workflow._store import RecordUnreadable
+
+        try:
+            notes, missing = record.annotations(task_id), []
+        except RecordUnreadable:
+            notes, missing = (), ["annotations"]
+        held = bundle([*rows, *notes])
+        if missing:
+            held["missing"] = missing
         if origin_kind or origin_id:
-            runs = {e.run for e in rows if e.kind == "run_started" and e.data.get("origin_kind") == origin_kind
+            openings = [e for run in dict.fromkeys(e.run for e in rows)
+                        for e in record._read(record.run_chain(task_id, run))[:1]]
+            runs = {e.run for e in openings if e.kind == "run_started" and e.data.get("origin_kind") == origin_kind
                     and e.data.get("origin_sha256") == sha256(origin_id)}
             held["selected_run"] = next(iter(runs)) if len(runs) == 1 else ""
         return held

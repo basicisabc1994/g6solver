@@ -21,6 +21,12 @@ from tests.s16r3.test_retained_files import write_completed_state
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "g6"
+# BUILDER NOTE (0.5.0 typed, deferral 8): the loop now reads its state as a typed record, and a settled run that does not
+# say how it ended, or a review that does not name its verdict, file and results, is an unreadable record (no clean
+# review). These tests' synthetic ended run was {"done": True, "reviews": [{"patch": "the digest"}]}; it is now a whole
+# one, as the loop writes it. What each test asserts is unchanged.
+ENDED = {"done": True, "code": "", "ending": "clean",
+         "reviews": [{"verdict": "none", "file": "test_critic.py", "patch": "the digest", "results": {}}]}
 STATUS = ("Beta. Individual capabilities have been tested; general application-level improvements have not yet "
           "been established.")
 
@@ -88,7 +94,9 @@ def test_once_the_loop_has_begun_testing_a_prompt_changes_nothing(repo, monkeypa
     before = recorded()
     write_completed_state(hook.folder('s1') / 'state.json', {'started': 1})
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "thanks"))
-    assert recorded() == before
+    # LEAD NOTE 2026-12-08 (follow-up repair 2, ruling 5): only a same-prompt retry skips accumulation, started run or
+    # not, so a different prompt joins the unfinished task; the repository and base stay as recorded.
+    assert recorded() == {**before, 'task': "the task\n\nthanks"}
 
 
 def test_the_first_prompt_runs_the_scouts_and_the_agent_starts_with_what_they_found(repo, monkeypatch, capsys):
@@ -198,7 +206,7 @@ def test_the_hint_comes_once_per_task(repo, monkeypatch, capsys):
     monkeypatch.setattr(loop, "prepare", lambda *args: "")
     assert context_of(hooked(monkeypatch, capsys, "prompt", prompt(repo, "fix the parser"))[1])
     assert hooked(monkeypatch, capsys, "prompt", prompt(repo, "and the lexer"))[:2] == (0, "")
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     (repo / "new.txt").write_text("n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "later")
@@ -363,7 +371,7 @@ def test_a_report_is_shown_before_any_line(repo, monkeypatch, capsys):
 def test_a_prompt_after_a_loop_ended_records_the_new_task_and_base_and_a_run_of_its_own(repo, monkeypatch, capsys):
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "the task"))
     first = recorded()
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     (repo / "new.txt").write_text("n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "later")
@@ -383,13 +391,18 @@ def test_a_prompt_that_cannot_get_its_turn_changes_nothing_and_says_so(repo, mon
     monkeypatch.setattr(hook, "PROMPT_WAIT", 0.05)
     with hook._one_prompt(hook.folder("s1")):
         code, out, err = hooked(monkeypatch, capsys, "prompt", prompt(repo, "and more"))
-    assert (code, out) == (1, "") and "not tested" in err      # any exit but 2 lets the prompt go ahead
+    # LEAD NOTE 2026-12-08 (lim-stop follow-up 3, ruling A as narrowed by repair 1's ruling 2): a hook that
+    # cannot get its turn before doing any durable work, the prompt turn included, returns the ordinary reply
+    # saying this step did nothing (exit 0, which also lets the prompt go ahead) instead of exit 1 with a stderr
+    # line; that nothing recorded changes is unchanged. A refusal at a later lock, after durable work, keeps the
+    # reply that work prepared (tests/harness/test_completion_delivery_fu3_repair1.py).
+    assert (code, json.loads(out)) == (0, {"systemMessage": loop.ALREADY_RUNNING})
     assert recorded() == before
 
 
 def test_a_prompt_on_the_same_base_keeps_what_the_ended_loop_read(repo, monkeypatch, capsys):
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "the task"))
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "thanks"))
     run = hook.current("s1", recorded())
     state = json.loads((run / "state.json").read_text(encoding="utf-8"))

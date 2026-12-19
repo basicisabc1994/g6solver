@@ -12,12 +12,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from g6.core import cloud_consent as cloud
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.core.decoder_limits import json_value
 from g6.core.storage import state_path
 from g6.harness.question_store import task_identity
 from g6.harness.verification_search import intent_contract
 from g6.intent_engine.schema import IntentContract
 from g6.workforce.receipt_store import _locked
+
+LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 
 class ProposalIntent(IntentContract):
@@ -70,6 +73,8 @@ def load(root: Path, task: str, *, provider: str = "", disclosures: list[dict] |
                 return None
         cloud.record_sources(sources)
         return ProposalIntent.model_validate(contract.model_dump())
+    except LETS_THROUGH:
+        raise
     except (OSError, ValueError, TypeError, KeyError, RecursionError, MemoryError):
         cloud.record_sources((cloud.UNKNOWN,))
         return None

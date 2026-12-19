@@ -34,7 +34,11 @@ def refusal(exc):
                     'Undo is incomplete; inspect the named durable state before retrying.')}
     code = getattr(exc, 'code', '')
     if isinstance(code, str) and code.startswith('G6_E_'):
-        return blocked_reply(f'[{code}] Backend refused the operation; read the current durable state.')
+        # The backend's code does not say whether an earlier step of the request was recorded, so this reply never
+        # takes the envelope's "blocked before any state change" default (review-dfufu3r4#2, #4).
+        return {**blocked_reply(f'[{code}] Backend refused the operation; read the current durable state.'),
+                'rollback_or_containment': 'This refusal does not say whether an earlier step of the request was '
+                                           'recorded; read the current durable state before retrying.'}
     return blocked_reply("[G6_E_DISTILL_INPUT] Invalid input, missing entry or unreadable distillation record. "
                          "The operation could not complete; read the current durable state.")
 

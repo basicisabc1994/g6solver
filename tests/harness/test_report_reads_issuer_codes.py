@@ -11,6 +11,8 @@ fails on one over issuer or check text.
 """
 from __future__ import annotations
 
+from tests.evidence.observed_fixtures import assess_observed
+
 import ast
 import inspect
 from pathlib import Path
@@ -24,7 +26,7 @@ NODE = "test_advisory_check_failed.py::test_ok"
 def _evidence(node: str, *, written: bool, again: str = "passed", at_base: str = "failed") -> dict:
     evaluated = [{"id": "R1", "text": "new behaviour", "kind": "requirement", "provenance": "stated",
                   "checks": [{"id": node, "provenance": "stated", "verdict": "passed"}]}]
-    evidence = requirement_evidence.assess(
+    evidence = assess_observed(
         evaluated, [{"check": requirement_evidence.AT_BASE, "outcomes": {node: at_base}}], artifact="a" * 64,
         base_commit="0" * 40, check_sha={node: "c" * 64}, written=lambda _: written, environment={"python": "3.12"},
         again={"verdicts": {node: again}})
@@ -181,14 +183,19 @@ PLACES: dict[tuple[str, str], tuple[str, str]] = {
     # LEAD NOTE 2026-12-06: the Selected-tests list is chosen by a text search over unknowns, which can hold a check id
     # (patch_review's "extra test <check> did not run to a pass: ..."); known limit limit-report-selected-tests-by-text;
     # a structured selection-audit field replaces the search in 0.5.0.
+    # LEAD NOTE 2026-12-06: 63c7bd43 the review writes scope.selection_audit (each audit line with its kind)
+    # and the report lists it by kind; these two searches now read only a review saved without that field (0.4.0 and
+    # earlier), so its report stays as it was (lead ruling 2026-12-06).
     ("render", "'selected files did not load' in text"): (
-        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
-                  "tests; an unknown holding a check id can match too (known limit "
-                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
+        "search", "only a review saved without scope.selection_audit (0.4.0 and earlier): its unknowns, for "
+                  "repo_tests.selection_audit's own wording, to list it under Selected tests as that release did; an "
+                  "unknown holding a check id can match there (limit-report-selected-tests-by-text, kept for old "
+                  "records by the lead's ruling); a match only adds that line, in a code span, to the list"),
     ("render", "'loading unknown; not counted' in text"): (
-        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
-                  "tests; an unknown holding a check id can match too (known limit "
-                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
+        "search", "only a review saved without scope.selection_audit (0.4.0 and earlier): its unknowns, for "
+                  "repo_tests.selection_audit's own wording, to list it under Selected tests as that release did; an "
+                  "unknown holding a check id can match there (limit-report-selected-tests-by-text, kept for old "
+                  "records by the lead's ruling); a match only adds that line, in a code span, to the list"),
 }
 
 

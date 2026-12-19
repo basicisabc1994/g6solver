@@ -6,6 +6,8 @@ puts that archive behaviour back in memory (monkeypatching only) and shows the r
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import inspect
 import subprocess
 import sys
@@ -183,11 +185,16 @@ def test_null_rp007_regressions_fail_on_the_archive_behaviour(monkeypatch) -> No
     _fails(test_rp007_a_forged_record_is_not_cited)
     _fails(test_rp007_distill_run_stores_nothing_for_an_unknown_run)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(mc, "_same_signature", _archive_same_signature)
     _fails(test_rp007_an_unsigned_experience_does_not_match_every_signature)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(mc, "distill_run", _archive_distill_run)
     _fails(test_rp007_no_constant_confidence)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(mc, "reconsume", _archive_reconsume)
     _fails(test_rp007_recall_does_not_claim_to_change_the_run)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

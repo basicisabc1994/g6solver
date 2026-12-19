@@ -58,8 +58,13 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
     # the consent notice (completion_hook.py `(run / "state.json").is_file()`); it reads and writes none of it.
     assert found == {'harness/completion_hook.py': {'task.json', 'state.json'},
                      'harness/completion_loop.py': {'state.json', 'report.md'},
+                     # completion_record's writer takes a Path; completion_loop
+                     # owns the literal projection names and passes them to it.
                      # The Codex adapter names the shared report path in systemMessage; it writes and reads no report.
                      'harness/codex_hooks.py': {'report.md'},
+                     # Native Stop continuation snapshots the typed state and
+                     # restores those same bytes if decision publication fails.
+                     'harness/control.py': {'state.json'},
                      'mcp/review_loop.py': {'task.json'},
                      'integrations/hat_orchestrator/state.py': {'state.json'},
                      # 018b67b (section 17 S2): ``_report_ref`` writes nothing and reads report.md only to put its

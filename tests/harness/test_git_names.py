@@ -673,6 +673,9 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          # executable_scenario), 018b67b (workflow.adapters)
          'g6.mcp.behaviour', 'g6.harness.confirmed_checks', 'g6.harness.behaviour_runner',
          'g6.harness.executable_scenario', 'g6.harness.workflow.adapters',
+         # LEAD NOTE 2026-12-06: 340653ba review_standard (identity_of and enforced, moved from behaviour:
+         # checked_repo and RepoRefused only; limit-import-contract-stop-review)
+         'g6.mcp.review_standard',
          'g6.distill.acceptance_gate', 'g6.harness.library_review_gate',
          'g6.distill.held_out.oracle', 'g6.distill.held_out.registration_gate',
          # f7639fc9 (the card's source capture, workflow.evidence) and 1f13bd92 (distill_backend, RepoRefused only)
@@ -868,6 +871,12 @@ def test_the_folder_held_is_named_in_the_form_the_system_gives_and_containment_c
 #: matches any more fails it too.
 _NEVER_SHOWN = "never shown to a person or a model"
 ALLOWED = {
+    "g6.harness.completion_loop: source[:7991] + '... [cut]'":
+        "_reproduction_prefix: bounded model-written Python source, masked as a whole before cutting; "
+        "report.sources values are source text, while its path keys remain JSON data. The flow scan follows "
+        "the shared sources attribute name; no git filename becomes this source text",
+    "g6.harness.patch_review: head + '/'": "_names: the pytest selection's file prefix compared with raw "
+        "file identities to select a replay; never shown to a person or model and never opened",
     "g6.workforce.repo_tests: TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)":
         "the ordered selection and its reasons keep git names as data; every displayed name uses shown",
     "g6.harness.patch_review: repo_tests.TestSelection({rel: getattr(selected, 'reasons', {}).get(rel, "
@@ -950,7 +959,7 @@ ALLOWED = {
     "not None else {}, parent=parent)": "collect_sources: a nested capture's consent Source records, data",
     # e15d9ad (behaviour execution): the execution-artifact.v1 record maps each listed file's name, as git listed it, to
     # its bytes' digest; it is JSON (which writes a GitName as the name it is), hashed and compared, never shown
-    "g6.harness.verification_search: ExecutionSnapshot(sparse, _copy_manifest(change, deadline=deadline))":
+    "g6.harness.verification_search: ExecutionSnapshot(sparse, files)":
         "bind_execution: the record of each file's byte digest by its listed name, a persisted record; " + _NEVER_SHOWN,
     # 5daf0a8 (one report schema): read_report freezes the report's own fields into read-only views and its reading; the
     # values are what the report held, and whatever of them is shown is written where it is shown

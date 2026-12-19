@@ -3,6 +3,8 @@
 (the review's own temporary folder aside: pytest's serves here). FakeLLM is the only model anywhere here."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import importlib.util
 import json
 import sys
@@ -185,6 +187,7 @@ def test_imported_judging_code_is_covered_by_the_freeze(tmp_path, monkeypatch):
     fresh = load_module(helper_path, "review_imported_rules")
     assert helper.verdict("Answer: 1", "1") and not fresh.verdict("Answer: 1", "1")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     fresh_judge = load_module(judge_path, "review_importing_judge_after_edit")
     domain.judge = lambda: Judge(fresh_judge.judge, answers_by="independent")
     restarted = ShadowLoop(domain, loop.root, SETTINGS, proposer=domains.proposes({"prompt": domains.WORKING}),
@@ -193,3 +196,5 @@ def test_imported_judging_code_is_covered_by_the_freeze(tmp_path, monkeypatch):
     assert not loop.mh.adoption_rows(), "adopted after an imported part of the judge changed on disk before the last check"
     assert reply["warning_card"]["code"] == FROZEN
     assert after_restart["warning_card"]["code"] == FROZEN
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

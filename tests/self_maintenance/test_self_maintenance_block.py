@@ -45,6 +45,7 @@ def test_no_parameters_is_refused_with_its_own_code(op):
 def test_it_is_a_beta_block_that_never_says_experimental():
     info = discovery.describe("self_maintenance")
     assert (info["block"], info["maturity"], info["sensitive_ops"]) == ("SelfMaintenanceBlock", "beta", [])
-    assert sorted(info["ops"]) == ["identify_constraint", "plan"]
+    # LEAD NOTE 2026-12-09 (wire-learn, owner direction: self_maintenance.cycle exposed)
+    assert sorted(info["ops"]) == ["cycle", "identify_constraint", "plan"]
     assert "experimental" not in (g6.self_maintenance.__doc__ + maturity_reason(SelfMaintenanceBlock)).lower()
     assert not hasattr(g6.self_maintenance, "__g6_maturity__")

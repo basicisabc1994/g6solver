@@ -1,0 +1,141 @@
+1. VERDICT
+
+Request changes: two must-close regressions in retained-check staleness.
+There is also an unchanged preflight reason-annotation limit.
+
+Reviewed 8160893ac44013799e151fd2fa947379003231fc..644c3e7674caf222900bea7f76af40eee6a8b581.
+Production is imported from git-archive snapshots, never the live source tree.
+Only local Python/pytest and git read commands were used; no agent program,
+model or network was invoked. All retained files are in tests/_review_w3bfur1/.
+
+Reproduce:
+  python -B tests/_review_w3bfur1/run.py 644c3e76 --tb=short
+  python -B tests/_review_w3bfur1/run.py 8160893a --tb=short
+Optional focused selection: append -k real_pytest, -k module_present_on_only_one_tree,
+or -k preflight_skip_reason. Both full runs return a failing pytest exit status.
+
+Final evidence:
+  644c3e76: 12 failed, 192 passed (204 cases).
+  8160893a: 23 failed, 158 passed, 1 xfailed (182 cases).
+The difference in collection is the 22 new builder acceptance cases absent at base.
+All 147 prior-review/build regression cases run at head passed. They are regression
+evidence only. Head/base stdout and JUnit are retained as *-results.txt/xml.
+
+2. FINDINGS
+
+F1 -- Must-close, introduced: an installed-package short ImportError becomes stale.
+
+Primary node:
+  tests/_review_w3bfur1/test_review.py::test_real_pytest_dependency_importerror_is_not_stale
+Failure: test_review.py:83
+  assert (activity["result"], len(done.outcomes)) == ("check_error", 1)
+  actual: ('stale', 0)
+Cause: src/g6/harness/verification_search.py:898 (unconditional short-form match),
+preceded by :594-600 (_failure discards traceback provenance).
+8160893a: PASS (does not fail).
+
+The test runs real local pytest against a repository calc.py that imports a
+third_party package in a sibling site-packages directory. That installed-package
+file raises ImportError('cannot import name added'). The real JUnit reader and
+runner _judge classify the collection as collection_error. Search then strips the
+traceback to the short exception line and overrides the environment verdict.
+It reports stale, suppresses the outcome, and loses the environment explanation.
+This goes beyond preserving the two module-less legacy fixtures: this traceback
+positively identifies external code. Bare short-form compatibility fixtures still
+pass in the builder/prior regression suite.
+
+Supporting nodes, also PASS at 8160893a and FAIL at head:
+  test_review.py::test_third_party_short_importerror_is_not_stale[identifier]
+  test_review.py::test_third_party_short_importerror_is_not_stale[quoted-identifier]
+Both fail the same ('stale', 0) assertion at test_review.py:48.
+
+F2 -- Must-close, introduced: both readings are resolved against the patch paths.
+
+Primary node:
+  tests/_review_w3bfur1/test_review.py::test_module_present_on_only_one_tree_cannot_make_other_tree_stale[base]
+Failure: test_review.py:129
+  assert (activity["result"], len(done.outcomes)) == ("check_error", 1)
+  actual: ('stale', 0)
+Cause: src/g6/harness/verification_search.py:905, called for both sides at :1019-1020.
+8160893a: PASS (does not fail).
+
+The base tree has no calc module; the patch has calc.py without added. The real
+per-tree JUnit reader/_judge produce collection_error for the base's missing calc
+and failed for the patch's repository ImportError. _repository_noncollection looks
+up BOTH modules in change.repo (the patch). Seeing calc.py there re-labels the base
+environment reading as repository noncollection, then drops the whole outcome.
+The reverse (environment failure on the patch, with no calc.py in change.repo)
+passes as a control. Repository noncollection paired with a collected pass/failure
+also preserves an outcome in all four tested one-sided combinations.
+
+Supporting nodes, all PASS at base and FAIL at head, failure test_review.py:100:
+  test_review.py::test_explicit_missing_dependency_survives_repository_name_collision[root-file]
+  test_review.py::test_explicit_missing_dependency_survives_repository_name_collision[src-file]
+  test_review.py::test_explicit_missing_dependency_survives_repository_name_collision[namespace]
+  test_review.py::test_explicit_missing_dependency_survives_repository_name_collision[import-root]
+These supply valid legacy collection_error reports naming a missing installed
+external_dependency.optional; a colliding local top-level name makes search
+override the reports. These four are report-consumer tests, not observations of
+the confined production runner emitting those particular collision reports.
+
+F3 -- Limit, pre-existing: preflight skip reasons do not name the absent module.
+
+Nodes (prefix tests/_review_w3bfur1/):
+  test_review.py::test_preflight_skip_reason_names_missing_legacy_module[cap]
+  test_review.py::test_preflight_skip_reason_names_missing_legacy_module[empty-source]
+  test_review.py::test_preflight_skip_reason_names_missing_legacy_module[stale-bytes]
+  test_review.py::test_preflight_skip_reason_names_missing_legacy_module[original-file]
+Failure for all four: test_review.py:239
+  assert activity["reason"].count("exercised module gone: calc.py") == 1
+  actual: 0
+Causes: src/g6/harness/outcome_history.py:727, :718, :739, :713 respectively.
+8160893a: FAIL for all four.
+
+_retrieve returns these activities before search/not_run's new annotation runs.
+missing_modules still correctly contains calc.py; reason contains only the old
+cap/source/placement/original-file explanation. No replay starts or outcome is
+added. This is a limit on an EVERY-skip claim, not a regression in the specifically
+repaired budget and not_run paths. Prior reviews protect some of these exact
+specific preflight reason strings; do not remove their original explanations.
+
+3. ANSWERS TO THE LOOK-HARDEST (a)-(d)
+
+(a) Not established: F1 and F2 turn environment collection errors into stale and
+discard the outcome. Root/src/namespace/custom-root collision report probes fail.
+Relative-import controls distinguish repository and external tracebacks. Nine
+guarded, OS-boundary and timeout cases with repository-looking error text remain
+check_error, with an outcome. One-sided noncollection versus collected bodies
+does not suppress an outcome. Bare short-form and two-tree repository controls pass.
+
+(b) No authority escalation reproduced. Non-list symbols and nonobject list entries
+preserve own/other rows' missing-module metadata. Eight unknown/malformed parent
+shapes preserve authenticated intake through production failure_of. The same
+eight shapes cannot authenticate a forged receipt: _admitted, _rows and real
+intake reject it. A valid reproduction with an unknown parent remains permitted,
+as ruled; parent tolerance does not replace receipt authentication.
+
+(c) Budget and not_run are fixed. All seven runtime skip-path probes (initial
+deadline, not_run, attempt denial before base/patch, permission denial before
+base/patch, deadline after base) name calc.py exactly once and add no outcome.
+Four preflight paths remain the F3 limit. Existing display/sanitization controls pass.
+
+(d) All 147 regression cases run at head pass: prior reviews 1-3, builder follow-up
+cases, repair2/repair3 controls and both outcome_history base-collection assertions.
+The known both-missing-selector assertions and malformed synthetic-check seam
+were excluded as instructed. The unrelated known lane-base contract failure was
+not run or reported as a finding. Nonobject custody remains a skipped row with
+a custody reason, per ruling.
+
+4. UNREPRODUCED SUSPICIONS / EVIDENCE LIMITS
+
+No additional authority-bypass or error-text-laundering finding is claimed.
+The four synthetic collision reports have not been produced by a fully confined
+G6 execution in this review. F1 includes an actual local pytest collection; F2's
+primary test uses real per-tree JUnit blame and runner verdict logic with fixture
+execution reports. Confinement itself is outside the evidence here.
+
+5. TESTS THE SANDBOX STOPPED
+
+None. Plain workspace mkdir fixtures avoid pytest's restricted basetemp ACL issue.
+The actual Python/pytest child in F1 ran successfully to its expected collection
+failure. No sandbox denial was counted as a product defect.

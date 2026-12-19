@@ -10,6 +10,8 @@ every lock is a real Windows handle, closed before its test ends. The static inv
 ``test_freeze_holds.py``'s, which this repair extends."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import ctypes
 import importlib.util
@@ -316,7 +318,10 @@ def test_an_error_never_seen_while_listing_or_asking_is_unreadable_for_every_pro
             read()
         assert hit
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert read() == before                           # readable again, it reads as it did
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 #: Patterns ``Path.glob`` reads, of every kind it has: recursive at any depth, one level, character sets and ranges,

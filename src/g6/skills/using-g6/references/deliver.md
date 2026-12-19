@@ -73,3 +73,7 @@ the report names at most three cheapest calls. Their needs are requirements to m
 With the workflow record on, prompts and blocking Stops also carry G6's fixed summary of this session's record,
 at most 600 characters, with a delivery event in that record. It calls no model and reads no artifacts.
 `G6_HINTS=off` in the person's key file suppresses the prompt summary too; `G6_WORKFLOW_RECORD=off` suppresses both.
+
+Given no `requirements` and no `intent`, a review reads candidate behaviours from the task, the repository's
+tests and, where consent allows, a model; it runs their checks as proposals only and shows them in the report's
+standard. None passes or states a requirement; an explicit empty list of requirements keeps the empty standard.

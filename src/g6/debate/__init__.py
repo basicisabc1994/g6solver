@@ -54,16 +54,20 @@ from g6.debate.debate import (
     is_mock,
     run_debate,
 )
+from g6.debate.block import DebateBlock
 
 __g6_component__ = True
-__g6_maturity__ = "beta"  # no block: Python API only
+__g6_block__ = "DebateBlock"
+__g6_model__ = "llm"  # the block's model keyword: g6_invoke passes the model the person configured, if any
+# research (0.5.0): reachable through g6_invoke, but no benefit has been measured (DebateBlock's maturity reason)
+__g6_maturity__ = "experimental"
 __g6_requires__: tuple[str, ...] = ()
 # Failure-mode codes (g6.core.failure_modes): what it guards against, and what its own use can cause.
 __g6_mitigates__: tuple[str, ...] = ("unchallenged_answer",)
 __g6_introduces__: tuple[str, ...] = ("excessive_token_use",)
 
 __all__ = ["LEVELS", "MAX_AGENTS", "MAX_ROUNDS", "MODEL_CALL_FAILED", "MODEL_INFERENCE", "AgentRole", "DebateAgent",
-           "Exchange", "JudgeResult", "OverlapResult", "Transcript", "is_mock", "judge_agreement", "overlap_agreement",
+           "DebateBlock", "Exchange", "JudgeResult", "OverlapResult", "Transcript", "is_mock", "judge_agreement", "overlap_agreement",
            "run_debate"]
 
 #: How each refusal this component writes is repaired (``g6.core.refusals``): code -> who fixes it, and
@@ -76,5 +80,6 @@ __g6_refusals__ = {
     "G6_E_DEBATE_LIMIT": "person",
     "G6_E_DEBATE_MODEL_AGREEMENT": "person",
     "G6_E_DEBATE_NO_CONTENT": "input",
+    "G6_E_DEBATE_UNMEASURED": "none",
     "G6_E_NO_MODEL": ("tool:g6_select", "no_model"),
 }

@@ -92,17 +92,14 @@ def _summary_source(row: dict[str, Any]) -> cloud.Source:
     return cloud.Source(consent_scope(row["source"]), _SUMMARY, cloud.sha256(json.dumps(row, sort_keys=True)))
 
 
-def _scope_sources(acc: Any, found: dict[str, Any], refs: tuple[cloud.Source, ...]) -> tuple[cloud.Source, ...]:
+def _scope_sources(found: dict[str, Any], refs: tuple[cloud.Source, ...]) -> tuple[cloud.Source, ...]:
     """``refs`` and one summary source for every source in the caller's scope that the reply's other fields are
     computed from (the counts a backend searched, a denial and its reason), so a reply with no passage is a logged
     disclosure of the sources it tells something about, like any other."""
-    try:
-        readable = engine.scope_of(ProjectStore(acc.binding), acc, engine._utc())[0]
-    except (ScopeDenied, Refused):
-        return refs
+    # Use only the producing operation's origins, never a separate scope snapshot that can miss a late grant.
     covered = {ref.source_id for ref in refs}
     told = {"backends": found.get("backends"), "denied": found.get("denied"), "withheld": found.get("withheld")}
-    return (*refs, *(_summary_source({"source": rid, **told}) for rid in sorted(readable)
+    return (*refs, *(_summary_source({"source": rid, **told}) for rid in sorted(refs.origins)
                      if consent_scope(rid) not in covered))
 
 
@@ -233,7 +230,7 @@ def register(server: Any, context_type: Any) -> None:
             except (ScopeDenied, Refused) as exc:
                 return _refused(exc.code, exc.reason)
             found = {**response.model_dump(), "decision": event.model_dump()}
-            return _ok(found, _scope_sources(acc, found, refs), [{"kind": "knowledge_plan", "trust": "untrusted", "generation": response.generation,
+            return _ok(found, _scope_sources(found, refs), [{"kind": "knowledge_plan", "trust": "untrusted", "generation": response.generation,
                                       "items": len(found["payload"]["items"]), "rule": event.rule,
                                       "chosen": list(event.chosen), "stop_reason": event.stop_reason}], schema=SearchResponse)
         try:
@@ -247,7 +244,7 @@ def register(server: Any, context_type: Any) -> None:
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
         found = response.model_dump()
-        return _ok(found, _scope_sources(acc, found, refs), [{"kind": "knowledge_search", "trust": "untrusted", "generation": response.generation,
+        return _ok(found, _scope_sources(found, refs), [{"kind": "knowledge_search", "trust": "untrusted", "generation": response.generation,
                                   "items": len(found["payload"]["items"]),
                                   "backends": {b.backend: b.state for b in response.backends}}], schema=SearchResponse)
 
@@ -267,7 +264,7 @@ def register(server: Any, context_type: Any) -> None:
             return _refused(engine.INPUT, "task is text of at most 4000 characters and budget_tokens a whole number")
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
-        return _ok(found, _scope_sources(acc, found, refs), [{"kind": "knowledge_context", "trust": "untrusted", "items": len(found["items"]),
+        return _ok(found, _scope_sources(found, refs), [{"kind": "knowledge_context", "trust": "untrusted", "items": len(found["items"]),
                                   "tokens": found["tokens"], "omitted": found["omitted"]}], schema=None)
 
     @server.tool()
@@ -285,7 +282,7 @@ def register(server: Any, context_type: Any) -> None:
             found, refs = engine.fetch(acc, passage_id, raw=bool(raw))
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
-        return _ok(found, refs, [{"kind": "knowledge_passage", "trust": "untrusted",
+        return _ok(found, _scope_sources(found, refs), [{"kind": "knowledge_passage", "trust": "untrusted",
                                   "returned": found["passage"] is not None}], schema=None)
 
     @server.tool()
@@ -364,12 +361,13 @@ def register(server: Any, context_type: Any) -> None:
             from g6._context_engine import _graph
 
             acc = access(host_binding(), "traverse", _destination())
-            _graph.ensure(ProjectStore(acc.binding))
+            built_origins = _graph.ensure(ProjectStore(acc.binding), acc=acc)
             response, refs = _graph.traverse(acc, str(start)[:4000], str(relation), max_hops=max_hops)
+            refs = engine._Origins(refs, refs.origins | built_origins)
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
         found = response.model_dump()
-        return _ok(found, _scope_sources(acc, found, refs), [{"kind": "knowledge_paths", "trust": "untrusted", "generation": response.generation,
+        return _ok(found, _scope_sources(found, refs), [{"kind": "knowledge_paths", "trust": "untrusted", "generation": response.generation,
                                   "paths": len(found["payload"]["paths"])}], schema=SearchResponse)
 
     @server.tool()

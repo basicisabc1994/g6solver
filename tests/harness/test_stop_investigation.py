@@ -163,7 +163,7 @@ def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypa
     from g6.core import keys
     from g6.core.llm import NoModel
     from g6.harness import verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     now, calls, deadlines = [100.0], [], []
@@ -178,7 +178,7 @@ def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypa
     monkeypatch.setattr(defaults, "default_critic", lambda: object())
     monkeypatch.setattr(defaults, "investigator_factory", lambda *a: object())
     monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
-    monkeypatch.setattr(behaviour, "reviewed", lambda *a, **kw: calls.append(kw) or {
+    monkeypatch.setattr(review_standard, "reviewed", lambda *a, **kw: calls.append(kw) or {
         "assessment": {"report": "offline review"}})
     monkeypatch.setattr(patch_checks, "review_change", lambda *a, **kw: deadlines.append(kw["deadline"]) or {})
 
@@ -472,7 +472,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     from g6.core import keys
     from g6.core.llm import NoModel
     from g6.harness import codex_hooks, verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     class EndOfLoop(Exception):
@@ -488,7 +488,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
     monkeypatch.setattr(loop, "_monotonic_end", lambda end: end)
 
-    def load(*args):
+    def load(*args, **_):
         if preparation_stage == "load":
             now[0] += preparation
         return {}
@@ -532,7 +532,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     monkeypatch.setattr(loop, "review_round", review_round)
     monkeypatch.setattr(loop, "cegis", cegis)
     monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
-    monkeypatch.setattr(behaviour, "reviewed", lambda *args, **kwargs:
+    monkeypatch.setattr(review_standard, "reviewed", lambda *args, **kwargs:
                         final_calls.append(kwargs) or {"assessment": {"report": "offline review"}})
     monkeypatch.setattr(patch_checks, "review_change", lambda *args, **kwargs:
                         final_deadlines.append(kwargs["deadline"]) or {})

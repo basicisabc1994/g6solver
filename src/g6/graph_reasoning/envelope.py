@@ -10,7 +10,10 @@
   every interval within the tolerance. Its card says which engines ran: ``G6_E_GRAPH_REASONING_ENGINE_ANSWER`` when
   both did, ``G6_E_GRAPH_REASONING_ONE_ENGINE`` when only the pure-Python engine did, and why;
 * a model checked and not evaluated (the ``check`` op) is ``qualified-draft`` with
-  ``G6_E_GRAPH_REASONING_NOT_EVALUATED``.
+  ``G6_E_GRAPH_REASONING_NOT_EVALUATED``;
+* priced paths (the ``cost`` op) are ``qualified-draft``: ``G6_E_GRAPH_REASONING_COST_UNKNOWN`` when any total asked
+  for is unknown, naming the edges without a known cost, and ``G6_E_GRAPH_REASONING_COSTS_KNOWN`` when every one is
+  the sum of the costs given.
 
 It never gives ``verified``: the result is re-validated through
 :class:`~g6.graph_reasoning.schema.GraphReasoningResult`, which has no such state, because the interpretation of a
@@ -51,6 +54,8 @@ ENGINE_ERROR = _P + "ENGINE_ERROR"
 ENGINES_DISAGREE = _P + "ENGINES_DISAGREE"
 CERTIFICATE_REFUTED = _P + "CERTIFICATE_REFUTED"
 NOT_CHECKED = _P + "NOT_CHECKED"
+COST_UNKNOWN = _P + "COST_UNKNOWN"
+COSTS_KNOWN = _P + "COSTS_KNOWN"
 
 #: How far PyReason's float intervals may sit from G6's exact ones and still agree.
 TOLERANCE = 1e-9
@@ -122,7 +127,8 @@ def finish(operation: str, *, engines: list[dict[str, Any]] | None = None, code:
     engines = engines or []
     ran = [e["name"] for e in engines]
     checked = check.as_dict() if check is not None else {}
-    evaluates = operation != "check"
+    priced = operation == "cost"
+    evaluates = operation not in ("check", "cost")
     if code == CONFLICT and check is not None and not check.passed:
         code = CERTIFICATE_REFUTED
         reason = "G6's check contradicts the conflict the engine reported: " + "; ".join(check.failures[:3])
@@ -139,6 +145,7 @@ def finish(operation: str, *, engines: list[dict[str, Any]] | None = None, code:
     if code:
         interpretation, answer, explanation = [], {}, {}
     kind = ("graph_reasoning_refusal" if code and not ran else "graph_reasoning_check" if code
+            else "graph_reasoning_cost" if priced
             else "graph_reasoning_interpretation" if evaluates else "graph_reasoning_model_check")
     evidence: dict[str, Any] = {
         "kind": kind,
@@ -166,6 +173,8 @@ def finish(operation: str, *, engines: list[dict[str, Any]] | None = None, code:
         evidence |= {"code": code, "reason": reason}
         card = WarningCard(code=code, message=reason, severity="blocked",
                            suggested_action=_ACTIONS.get(code, _ACTIONS[INPUT_INVALID])).model_dump()
+    elif priced:
+        card = _cost_card(answer or {})
     elif not evaluates:
         card = _model_card()
     else:
@@ -199,6 +208,33 @@ def _answer_card(engines: list[dict[str, Any]], one_engine_why: str) -> dict[str
     ).model_dump()
 
 
+def _cost_card(answer: dict[str, Any]) -> dict[str, Any]:
+    asked = [*answer.get("paths", []), *([answer["cheapest"]] if "cheapest" in answer else [])]
+    unknown = [a for a in asked if a.get("status") == "unknown"]
+    if not unknown:
+        return WarningCard(
+            code=COSTS_KNOWN, severity="amber",
+            message="Every total is the exact sum of the edge costs you gave: what your costs say, not a cost G6 "
+                    "measured.",
+            suggested_action="Check that each edge's cost is the one you mean before relying on a total.",
+        ).model_dump()
+    edges: list[str] = []
+    for item in unknown:
+        for source, target in item.get("unknown_edges") or item.get("could_be_cheaper", {}).get("unknown_edges", []):
+            if f"{source} -> {target}" not in edges:
+                edges.append(f"{source} -> {target}")
+    return WarningCard(
+        code=COST_UNKNOWN, severity="amber",
+        message=f"{len(unknown)} of the {len(asked)} totals asked for {'is' if len(unknown) == 1 else 'are'} unknown: "
+                f"{', '.join(edges[:10])}{' and others' if len(edges) > 10 else ''} "
+                f"{'has' if len(edges) == 1 else 'have'} no known cost, and an unknown cost is never counted as zero "
+                "or guessed. Each such total is reported as unknown with the lower bound its known edges give; a "
+                "limit is decided only where that bound already exceeds it.",
+        suggested_action="Give a cost for the edges named, or treat those totals as unknown; do not report one as a "
+                         "number.",
+    ).model_dump()
+
+
 def _model_card() -> dict[str, Any]:
     return WarningCard(
         code=NOT_EVALUATED, severity="amber",
@@ -208,7 +244,8 @@ def _model_card() -> dict[str, Any]:
     ).model_dump()
 
 
-__all__ = ["ANSWER_TOO_LARGE", "ARITY_CLASH", "BAD_INTERVAL", "CERTIFICATE_REFUTED", "CONFLICT", "ENGINES_DISAGREE",
+__all__ = ["ANSWER_TOO_LARGE", "ARITY_CLASH", "BAD_INTERVAL", "CERTIFICATE_REFUTED", "CONFLICT", "COSTS_KNOWN",
+           "COST_UNKNOWN", "ENGINES_DISAGREE",
            "ENGINE_ANSWER", "ENGINE_ERROR", "ENGINE_UNAVAILABLE", "INPUT_INVALID", "INPUT_TOO_LARGE", "NOT_CHECKED",
            "NOT_COMPARABLE", "NOT_EVALUATED", "NOT_STRATIFIABLE", "ONE_ENGINE", "PARSE_ERROR", "PYREASON_ERROR",
            "Refusal", "TIME_LIMIT", "TIME_LIMIT_TOO_LONG", "TOLERANCE", "TOO_MANY_GROUNDINGS", "UNKNOWN_EDGE",

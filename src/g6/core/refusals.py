@@ -30,6 +30,10 @@ repair block read only the corpus and this module.
 from __future__ import annotations
 
 import ast
+import re
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -225,6 +229,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_GATE_OK": "none",
         "G6_E_GATE_TOKEN_EXPIRED": "person",
         "G6_E_GATE_TOKEN_INVALID": "person",
+        "G6_E_GATE_TOKEN_LEDGER_BUSY": "retry",
         "G6_E_GATE_TOKEN_REQUIRED": "person",
         "G6_E_GATE_TOKEN_SCOPE": "person",
         "G6_E_GLOBAL_POLICY_REQUIRED": "person",
@@ -288,6 +293,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
     },
     "csf": {
         "G6_E_CSF_BOUND_EXCEEDED": "none",
+        "G6_E_CSF_COMPOSED_BOUND": "none",
         "G6_E_CSF_ENCODING_MISMATCH": "none",
         "G6_E_CSF_EPSILON_INVALID": "input",
         "G6_E_CSF_GIT_FAILED": "person",
@@ -296,6 +302,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_CSF_GIT_UNAVAILABLE": "person",
         "G6_E_CSF_GIT_UNSAFE": "person",
         "G6_E_CSF_INPUT_INVALID": "input",
+        "G6_E_CSF_LTL_HOLDS_ON_TRACE": "none",
         "G6_E_CSF_LTL_PARSE_ERROR": "input",
         "G6_E_CSF_MODEL_BOUND": "none",
         "G6_E_CSF_MODEL_INVALID": "input",
@@ -318,6 +325,10 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_MARKER_INPUT": "input",
     },
     "evidence": {
+        "G6_E_EVIDENCE_CHECKER_NOT_OBSERVED": "none",
+        "G6_E_EVIDENCE_CONTROL_NOT_OBSERVED": "none",
+        "G6_E_EVIDENCE_EXECUTION_NOT_OBSERVED": "none",
+        "G6_E_EVIDENCE_REFERENCE_NOT_OBSERVED": "none",
         "G6_E_EVIDENCE_BINDING_ARTEFACT": "none",
         "G6_E_EVIDENCE_BINDING_CHECK": "none",
         "G6_E_EVIDENCE_BINDING_PREDICATE": "none",
@@ -397,7 +408,18 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_BUILD_SIZE": ("none", "code"),
     "G6_E_BUILD_WRITE": ("none", "code"),
     "G6_E_BUNDLE_FAILED": ("none", "bundles"),
-    "G6_E_CERTIFICATE_CRLF": ("none", "core"),
+    # Group-A R1: format/checker code is a layer, not a registered component.
+    "G6_E_CERTIFICATE_BINDING": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_BOM": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_CRLF": ("none", "core completion_certificate"),
+    "G6_E_CERTIFICATE_DIGEST": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_DISAGREEMENT": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_LAYOUT": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_MALFORMED": ("none", "completion_certificate"),
+    "G6_E_CERTIFICATE_STRENGTH": ("none", "completion_certificate"),
+    "G6_E_DIAGNOSTIC_PATH_WITHHELD": ("none", "completion_certificate"),
+    "G6_E_LEAN_ELABORATION_FAILED": ("person", "completion_certificate"),
+    "G6_E_LEAN_OUTPUT_UNRECOGNISED": ("person", "completion_certificate"),
     "G6_E_CLOUD_CALLER_UNSUPPORTED": ("person", "core"),
     "G6_E_CLOUD_CONSENT": ("tool:g6_cloud_grants", "mcp", "Read which sources are shared with which providers."),
     "G6_E_CLOUD_CONSENT_INPUT": ("person", "mcp",
@@ -740,6 +762,21 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_SENSITIVE_COMPONENT_DENIED": ("person", "_agentic agents core mcp",
         "This op is sensitive. The person decides whether to allow it themselves. Tell the person and stop."),
     "G6_E_SOURCE_INSTRUCTIONS": ("none", "bundles"),
+    "G6_E_STATUSLINE_BUSY": ("retry", "cli",
+        "Wait for the other status-line operation to finish, then retry once."),
+    "G6_E_STATUSLINE_CHANGED": ("person", "cli",
+        "Edit statusLine in the settings path named by the refusal by hand."),
+    "G6_E_STATUSLINE_DIRECTORY_CHANGED": ("person", "cli",
+        "Check the settings directory and inspect the status-line records in "
+        "G6_HOME/setup/statusline by hand before retrying."),
+    "G6_E_STATUSLINE_IDENTITY": ("person", "cli",
+        "Check access to the settings directory and inspect the status-line records in "
+        "G6_HOME/setup/statusline by hand before retrying."),
+    "G6_E_STATUSLINE_IO": ("person", "cli",
+        "Check access to the settings directory and inspect the status-line records in "
+        "G6_HOME/setup/statusline by hand before retrying."),
+    "G6_E_STATUSLINE_UNMANAGED": ("person", "cli",
+        "Edit statusLine in the settings path named by the refusal by hand."),
     "G6_E_STDIO_CLOSED": ("none", "mcp", "The client closed G6's protocol pipe: no reply can reach it."),
     "G6_E_STOPPED": ("none", "_agentic core operator", "The review stopped: Show the reply's report to the person as it is."),
     "G6_E_STRUCTURED_CALL_FAILED": ("none", "core"),
@@ -818,6 +855,14 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_COMPOSITION_STOP_CONDITION": ("person", "core"),
     "G6_E_COMPOSITION_UNMET_INPUT": ("input", "core"),
     "G6_E_EVIDENCE_BINDING_UNREADABLE": ("person", "research"),
+    # The research component's codes (g6.research.component), declared here while the registry does not yet list
+    # research as a component; once it does, research/__init__.py's __g6_refusals__ declares them and these go.
+    "G6_E_RESEARCH_CLEANUP_FAILED": ("person", "research"),
+    "G6_E_RESEARCH_INPUT_INVALID": ("input", "research"),
+    "G6_E_RESEARCH_LEDGER_BROKEN": ("person", "research"),
+    "G6_E_RESEARCH_MISSION_FINDINGS": ("person", "research"),
+    "G6_E_RESEARCH_NOT_VALIDATED": ("person", "research"),
+    "G6_E_RESEARCH_ONLY": ("person", "research"),
     # The distill MCP tools (64c4db67, 9d9ff131, 1f13bd92, 82f858ac) and the stdin handoff (4af1c617, decd7a04)
     "G6_E_DISTILL_DECISION": ("none", "mcp", "The acceptance gate refused this decision: tell the person what the "
                                             "refusal says."),
@@ -842,3 +887,161 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_STDIN_HANDOFF": ("none", "mcp"),
     "G6_E_SYNTH_TRAINING_ONLY": ("input", "mcp"),
 }
+
+
+# Shared readers of a refusal's code and missing fields: a declared field first; where none is declared, the code that
+# leads the refusal's own words (G6's producers write it there), never a code found elsewhere in the words.
+#: The word a text starts with: ``[WORD]``, or ``WORD`` ended by ``:``, whitespace or the end of the text.
+_LEAD = re.compile(r"\[(\w+)\]|(\w+)(?=[:\s]|\Z)")
+
+
+def _g6_code(value: object) -> bool:
+    from g6.invariants import ERROR_CODE_PATTERN     # G6's own rule for a code: its envelope checker's
+
+    return isinstance(value, str) and "\n" not in value and ERROR_CODE_PATTERN.match(value) is not None
+
+
+def leading_code(text: object) -> str | None:
+    """The G6 code at the very start of ``text`` (optionally inside ``[...]``), or None."""
+    found = _LEAD.match(text) if isinstance(text, str) else None
+    word = (found[1] or found[2]) if found else None
+    return word if _g6_code(word) else None
+
+
+def code_of(value: object) -> str:
+    """The code of a refusal: a reply's card, its top-level ``code``, or its ``error`` mapping (a holder whose code is not
+    a G6 code is skipped), then the code leading its ``error`` text; an exception's declared ``.code``, then the code
+    leading its text. ``"unknown"`` when there is none."""
+    if isinstance(value, Mapping):
+        for holder in (value.get("warning_card"), value, value.get("error")):
+            if isinstance(holder, Mapping) and _g6_code(holder.get("code")):
+                return holder["code"]
+        return leading_code(value.get("error")) or "unknown"
+    declared = getattr(value, "code", None)
+    if _g6_code(declared):
+        return declared
+    return (leading_code(str(value)) if isinstance(value, BaseException) else None) or "unknown"
+
+
+def refusal_code(reply: object) -> str:
+    """The code of a refused reply (one that carries an ``error``), or ``""`` for a reply that was not refused or names
+    no code."""
+    if not isinstance(reply, Mapping) or not reply.get("error"):
+        return ""
+    code = code_of(reply)
+    return "" if code == "unknown" else code
+
+
+def missing_of(value: object) -> tuple[str, ...] | None:
+    """Declared missing input fields, in order. ``None`` when nothing is declared (the key is absent), so a reader can
+    fall back to its own grammar; ``()`` for a declaration that is malformed."""
+    if isinstance(value, Mapping):
+        if "missing" not in value:
+            return None
+        missing = value["missing"]
+    elif hasattr(value, "missing"):
+        missing = value.missing
+    else:
+        return None
+    if not isinstance(missing, (list, tuple)) or not all(isinstance(f, str) and f for f in missing):
+        return ()
+    return tuple(dict.fromkeys(missing))
+
+
+class ConsentWatch:
+    """Whether a model call was refused for consent, and whether anything was sent, as two questions.
+
+    :meth:`refused` recognises the refusal from typed signals only, whatever was counted: the consent guard told this
+    watch, or a consent code is the error's own (declared, or leading its words), or that of an error it was raised from
+    or within, or of an error it carries as structured data (``failures``: ``(name, error)`` pairs, the fallback
+    caller's per-caller errors). A summary's joined text is never re-parsed: a provider's words inside it cannot name a
+    refusal. The count decides only the wording: :meth:`withheld` is the refusal when no request at all was counted in
+    the watch's scope (nothing left the machine), and ``""`` once any request was counted, whatever order they came in."""
+
+    def __init__(self, codes: tuple[str, ...]) -> None:
+        self.codes, self.told = codes, []
+        self.counted: Callable[[], int] = lambda: 0
+
+    def tell(self, error: BaseException) -> None:
+        self.told.append(error)
+
+    def mark(self) -> int:
+        """Where the latch stands now, for :meth:`told_since`."""
+        return len(self.told)
+
+    def told_since(self, mark: int) -> BaseException | None:
+        """The latest consent refusal the guard told of after ``mark``, or None: the typed signal a caller reads after
+        each round of model calls, whatever the round returned."""
+        return next((told for told in reversed(self.told[mark:]) if code_of(told) in self.codes), None)
+
+    def refused(self, error: BaseException) -> str:
+        """The consent code that refused the call, or ``""``; it never depends on what was counted."""
+        for told in reversed(self.told):
+            if (code := code_of(told)) in self.codes:
+                return code
+        seen: set[int] = set()
+        pending: list[BaseException] = [error]
+        while pending:          # the error, what it was raised from or within, and the errors it carries as data
+            failed = pending.pop()
+            if id(failed) in seen:
+                continue
+            seen.add(id(failed))
+            if (code := code_of(failed)) in self.codes:
+                return code
+            carried = getattr(failed, "failures", None)
+            if isinstance(carried, (list, tuple)):
+                pending += [one[1] for one in carried
+                            if isinstance(one, tuple) and len(one) == 2 and isinstance(one[1], BaseException)]
+            pending += [one for one in (failed.__cause__, failed.__context__) if one is not None]
+        return ""
+
+    def withheld(self, error: BaseException) -> str:
+        """The consent code, only when nothing left the machine: :meth:`refused` and no request counted in the scope.
+        ``""`` otherwise (sent, or not known to be withheld)."""
+        return self.refused(error) if self.counted() == 0 else ""
+
+
+@contextmanager
+def watching_consent(*codes: str) -> Iterator[ConsentWatch]:
+    """A :class:`ConsentWatch` over the calls made inside: the consent guard's latch and an observer-bearing count."""
+    from g6.core import cloud_consent
+    from g6.core.model_calls import counting
+
+    watch = ConsentWatch(codes or (cloud_consent.REQUIRED, cloud_consent.STATE_UNAVAILABLE))
+    token = _WATCHES.set((*_WATCHES.get(), watch))
+    try:
+        with cloud_consent.telling_refusals(watch.tell), counting(before_call=_observe) as counted:
+            watch.counted = counted
+            yield watch
+    finally:
+        _WATCHES.reset(token)
+
+
+_WATCHES: ContextVar[tuple[ConsentWatch, ...]] = ContextVar("g6_consent_watches", default=())
+
+
+def current_watch() -> ConsentWatch | None:
+    """The innermost :class:`ConsentWatch` this context runs inside, or None."""
+    watches = _WATCHES.get()
+    return watches[-1] if watches else None
+
+
+def _observe() -> None:
+    """An observer that only makes the count follow the call into the threads and pool tasks it starts."""
+
+
+class RefusalDetail(str):
+    """A refusal's human message with typed metadata, preserved by legacy string fields.
+
+    New envelopes should copy code/missing explicitly. Rendering the message or
+    casting it to str intentionally discards metadata; readers never recover it.
+    """
+
+    def __new__(cls, message: str, *, code: str = "unknown", missing: tuple[str, ...] = ()):
+        if not isinstance(code, str) or (code != "unknown" and not _g6_code(code)):
+            raise ValueError("a refusal needs a declared G6 code or unknown")
+        if not isinstance(missing, tuple) or not all(isinstance(field, str) and field for field in missing):
+            raise ValueError("missing must be a tuple of field names")
+        value = super().__new__(cls, message)
+        value.code, value.missing = code, tuple(dict.fromkeys(missing))
+        return value

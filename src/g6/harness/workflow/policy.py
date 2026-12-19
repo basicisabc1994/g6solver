@@ -8,9 +8,11 @@ hold each one to a period.
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 
 POLICY_VERSION = "workflow-storage.v6"
-#: Days a record is kept after its newest entry. Finite for everything G6 writes.
+#: Days a file is kept after its newest entry; public readers apply the same period per entry. Exports are
+#: snapshots dated when made with their own 30-day life: an event may remain there up to 30 days after it expires.
 RETENTION_DAYS = {"events": 180, "annotations": 180, "decisions": 365, "feedback": 180, "exports": 30,
                   "receipts": 365, "sessions": 180}
 #: What a deletion or expiry receipt holds, and nothing else.
@@ -27,14 +29,18 @@ CORRECTIONS = "corrections.json"            # written by the person; G6 reads it
 SESSIONS = "sessions"
 SESSION_SUFFIX = ".json"                    # sessions/<session-id>.json, five-field sequence index
 SESSION_ACCOUNTING = ".usage.json"          # sessions/<session-id>.usage.json, counters and run identities
+SESSION_STATE = ".state.json"               # one versioned index + accounting document; replaces the legacy pair
 SESSION_WRITER = "writer"                   # short writer gate, a lock only, never a second ledger
 HEAD, LOCK, PART = ".head", ".lock", ".part"
 SIDECARS = (HEAD, LOCK, PART)               # kept beside a file and removed with it
+# CORRECTIONS + HEAD holds digest-only replay checkpoints, including uncertain writes. It shares the
+# person's corrections file's lifetime, so expiry of a decision or feedback store cannot renew its choices.
 PERSON_FILES = (CORRECTIONS,)
 #: Each file name and the period it falls under: a RETENTION_DAYS key, "sidecar", or "person".
 FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions", FEEDBACK: "feedback",
          RECEIPTS: "receipts", INSPECTION: "exports", CORRECTIONS: "person", HEAD: "sidecar", LOCK: "sidecar",
-         PART: "sidecar", RECORD_MD: "exports", SESSION_SUFFIX: "sessions", SESSION_ACCOUNTING: "sessions"}
+         PART: "sidecar", RECORD_MD: "exports", SESSION_SUFFIX: "sessions", SESSION_ACCOUNTING: "sessions",
+         SESSION_STATE: "sessions"}
 #: How deleting a run or a task reaches each file. "file": the file is one run's, removed whole (and with its task's
 #: folder). "entries": each entry names the run or task it is about, and those entries are removed wherever the file
 #: is kept. "rebuilt": made from the others on request, removed with any deletion. "kept": kept by design (a receipt
@@ -42,7 +48,7 @@ FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions
 #: removed only with the whole project record, and named in the reply. "sidecar": removed with the file it serves.
 DELETION = {RUN_SUFFIX: "file", ANNOTATIONS: "entries", DECISIONS: "entries", FEEDBACK: "entries", RECEIPTS: "kept",
             INSPECTION: "rebuilt", CORRECTIONS: "person", HEAD: "sidecar", LOCK: "sidecar", PART: "sidecar",
-            RECORD_MD: "rebuilt", SESSION_SUFFIX: "file", SESSION_ACCOUNTING: "file"}
+            RECORD_MD: "rebuilt", SESSION_SUFFIX: "file", SESSION_ACCOUNTING: "file", SESSION_STATE: "file"}
 # Session indexes are project-owned. Task/run deletion scrubs touched identities and removes an affected pair
 # when no retained event refers to it. Accounting and its parts have exactly the index's lifetime.
 # A current task retains an orphan index
@@ -55,6 +61,18 @@ WRITTEN_WHEN_OFF = (INSPECTION, RECORD_MD, RECEIPTS)
 RECORD_ENV = "G6_WORKFLOW_RECORD"
 #: Owner ruling, 2026-11-25: the record is on by default; the person turns it off with G6_WORKFLOW_RECORD=off.
 ON_BY_DEFAULT = True
+
+
+def retained(at: str, kind: str, *, now: datetime | None = None) -> bool:
+    """Whether a dated entry is within its period; an unreadable time grants no retention."""
+    from g6.harness.confirmed_expectation import TIME_FORMAT
+
+    try:
+        age = ((now or datetime.now(UTC)).astimezone(UTC)
+               - datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC)).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return age <= RETENTION_DAYS[kind] * 86400
 
 
 def enabled() -> tuple[bool, str]:
@@ -74,4 +92,4 @@ def enabled() -> tuple[bool, str]:
 __all__ = ["ANNOTATIONS", "CORRECTIONS", "DECISIONS", "DELETION", "FEEDBACK", "FILES", "HEAD", "INSPECTION", "LOCK",
            "ON_BY_DEFAULT", "PART", "PERSON_FILES", "POLICY_VERSION", "RECEIPTS", "RECEIPT_FIELDS", "RECORD_ENV",
            "RETENTION_DAYS", "RECORD_MD", "RUN_SUFFIX", "SIDECARS", "WRITTEN_WHEN_OFF", "enabled",
-           "SESSIONS", "SESSION_SUFFIX", "SESSION_WRITER", "SESSION_DELETION", "SESSION_ACCOUNTING"]
+           "SESSIONS", "SESSION_SUFFIX", "SESSION_WRITER", "SESSION_DELETION", "SESSION_ACCOUNTING", "SESSION_STATE"]

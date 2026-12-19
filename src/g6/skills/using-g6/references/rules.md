@@ -12,6 +12,7 @@ fields; each op goes through `g6_invoke`.
 | Plain facts and rules, each true or false: permissions, eligibility, dependencies, reachability | `datalog` | `datalog.check`, then `datalog.query` or `datalog.evaluate`; `datalog.explain` shows why an atom holds |
 | A Prolog program: recursion over lists or terms, arithmetic | `prolog` | `prolog.check_program`, then `prolog.query` or `prolog.prove` |
 | Facts that are only partly certain, spread over a graph | `graph_reasoning` | `graph_reasoning.check`, then `graph_reasoning.reason` or `graph_reasoning.query`; `graph_reasoning.explain` shows how the bounds were reached |
+| Path totals or the cheapest route over edge costs, some of them unknown | `graph_reasoning` | `graph_reasoning.cost`: an unknown cost stays unknown, never zero |
 
 ## Facts that arrive over time
 

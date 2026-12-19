@@ -6,6 +6,7 @@ from tests.validation.test_routing_release_skill_rebind_amendment import HERE, r
 RECORD = HERE / 'amendments/2026-12-05/routing_consent_discover_rebind.json'
 PREVIOUS = HERE / 'amendments/2026-11-30/routing_semantic_select_repair1.json'
 EVERY_ROUTE_REBIND = HERE / 'amendments/2026-12-05/routing_every_route_rebind.json'
+INTEGRATION_050 = HERE / 'amendments/2026-12-06/routing_050_integration_rebind.json'
 
 
 def test_rebind_pins_chain_to_repair1_and_keep_the_bars():
@@ -15,7 +16,9 @@ def test_rebind_pins_chain_to_repair1_and_keep_the_bars():
     assert record['previous_pins'] == previous['pins']
     latest = freeze.read(EVERY_ROUTE_REBIND)
     assert record['pins'] == latest['previous_pins']
-    assert latest['pins'] == freeze.read(run.PINS)
+    newest = freeze.read(INTEGRATION_050)
+    assert latest['pins'] == newest['previous_pins']
+    assert newest['pins'] == freeze.read(run.PINS)
     assert record['pins']['bars_digest'] == previous['pins']['bars_digest']
     run.load_gates()
 
@@ -35,6 +38,7 @@ def test_only_consent_and_discover_are_rebound_as_they_stand():
     record = freeze.read(RECORD)
     before = freeze.read(HERE / record['retired']['tasks.json'])['retired']
     current = {**run.route_digests(),
+               **{route: row['before'] for route, row in freeze.read(INTEGRATION_050)['routes'].items()},
                **{route: row['before'] for route, row in freeze.read(EVERY_ROUTE_REBIND)['routes'].items()}}
     assert set(record['routes']) == {'consent', 'discover'}
     for route in record['routes']:

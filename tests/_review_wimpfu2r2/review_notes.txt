@@ -1,0 +1,207 @@
+G6 claude/050-wire-improve-fu2: adversarial review 2
+Range: b389019663de74e0706ff5190748a3226028f9dc..7a872f99677e7254db2c96a0b752e722d2b3ace3
+
+1. VERDICT
+
+REQUEST CHANGES. Eight reproduced finding families under the claims supplied for
+this review. All are must-close under those claims. All eight also have failing
+probes at b3890196; this review does not assert eight new regressions.
+
+Intent: own only statusLine; preserve foreign JSON tokens and structure; fence
+every write by directory identity; complete or roll back interrupted transactions;
+retain recovery evidence and give stable, actionable, path-masked diagnostics.
+
+Reproduce from the repository root:
+  python tests/_review_wimpfu2r2/run_review.py 7a872f99 test_review.py
+  python tests/_review_wimpfu2r2/run_review.py b3890196 test_review.py
+Append ::TEST_NODE to test_review.py to select one node. Quote parameterized IDs.
+
+The runner git-archives the named revision's src, tests and pyproject.toml beneath
+this directory. PYTHONPATH names only that snapshot's src and root; an autouse
+fixture checks the imported g6 location. Review tests are copied to snapshot root
+to avoid archived conftest side effects. Every test has a hard 45-second process
+deadline; crash subprocesses have 15-second deadlines. All homes, configuration,
+state, cache and temporary directories are inside this review directory. Network
+connections are guarded, model calls disabled, and host program paths nonexistent.
+Doctor probes stub unrelated diagnostics while running its real recovery path.
+Only this review directory was edited; no commits or real host settings were used.
+
+Final authored results (Python 3.12.10, Windows):
+  7a872f99: 34 failed, 58 passed (92 nodes).
+  b3890196: 38 failed, 40 passed, 14 intentionally skipped.
+The four extra base failures are opaque-number recovery controls fixed at head,
+not findings. Six base skips predate the lead note; eight predate ancillary restore.
+Logs: result-7a872f99-b4674f9a.txt and result-b3890196-b4674f9a.txt.
+
+2. FINDINGS
+
+All test nodes below are in tests/_review_wimpfu2r2/test_review.py. Source line
+numbers refer to 7a872f99. Each representative node was observed failing on head
+and base. Parameterized siblings are retained, not counted as separate findings.
+
+F1 [P1, must-close]: a crashed install retires its journal without restoring
+allowance and generation bytes.
+  Node: test_crashed_install_rolls_back_ancillary_bytes[True-doctor]
+  Failure: test_review.py:236, assert after == before.
+  Cause: src/g6/cli/setup.py:954 calls cleanup for at_before; :766 restores
+  rollback_files only for operation == 'rollback'.
+  Base: FAIL, same ancillary-byte mismatch (all six siblings fail).
+The child really exits immediately after replacing allowance settings and before
+settings replacement. Recovery, doctor and removal all report success and retire
+the installation evidence, but preserve the newly written profile and epoch.
+Both previously absent and previously present files fail their before/after byte
+checks. The journal contained the old bytes at head, but recovery discards them.
+The install neither finishes nor fully rolls back. Mark the abandoned install's
+cleanup as rollback and restore its snapshots before retiring its intent.
+
+F2 [P1, must-close]: escaped surrogate strings in foreign data block owned removal
+and recovery, with an uncoded Python encoding error.
+  Node: test_foreign_escaped_surrogate_does_not_block_owned_operation[value-remove]
+  Failure: test_review.py:105, assert ok.
+  Cause: src/g6/cli/setup.py:344 emits ensure_ascii=False; :348 encodes as UTF-8.
+  Foreign keys also fail through :333.
+  Base: FAIL, same encoding failure (all eight siblings fail).
+After a normal install, change only the unrelated property to "\ud800". The strict
+JSON parser accepts the escaped input, but serialization raises 'surrogates not
+allowed'. Recovery after a real removal crash and doctor fail the same way, as do
+foreign surrogate keys. The owned entry remains unchanged. This breaks the claim
+that foreign oddities never prevent removal/recovery. Preserve escapes where UTF-8
+cannot represent a decoded value; do not turn unrelated data into ownership failure.
+
+F3 [P2, must-close under the literal every-token ruling]: duplicate foreign keys
+silently discard an earlier number token.
+  Node: test_duplicate_foreign_numbers_keep_every_token[remove]
+  Failure: test_review.py:123, assert b'1E+400' in data.
+  Cause: src/g6/cli/setup.py:297 loads JSON into an ordinary dict, losing pairs.
+  Base: FAIL, same missing token (all four siblings fail).
+The unrelated input pair is "foreign":1E+400,"foreign":-0. Every tested rewriting
+path retains only -0. Last-wins parsed structure is unchanged, but 1E+400 disappears,
+violating the separate requirement to keep every foreign numeric token verbatim.
+This is token loss, not the permitted whitespace relayout. Duplicate-key inputs
+were explicitly included in the requested review scope.
+
+F4 [P2, must-close]: identity-read failure after entering the lock still reports
+IDENTITY instead of DIRECTORY_CHANGED and omits 'G6 stopped writing'.
+  Node: test_identity_failure_after_lock_entry_has_directory_changed
+  Failure: test_review.py:144, assert DIRECTORY_CHANGED in diagnostic.
+  Cause: src/g6/cli/setup.py:1091 directly calls directory_identity after lock
+  entry; src/g6/cli/_statusline_lock.py:119 translates failure to IDENTITY.
+  Base: FAIL, same diagnostic.
+The test enters the real lock successfully, then makes the next directory-handle
+query fail. Bytes remain unchanged. Repair 2 fixes failure before lock acquisition,
+but this later direct query bypasses check_directory's bound-identity classifier.
+
+F5 [P2, must-close]: the lock itself is created after its identity has changed or
+become unreadable, before the next identity check.
+  Node: test_lock_creation_rechecks_identity_before_writing[unreadable]
+  Failure: test_review.py:340, assert not opened.
+  Cause: src/g6/cli/_statusline_lock.py:186 creates parents and :192 opens the
+  Windows lock; the held context and check_directory are established only later.
+  Base: FAIL, same observed lock creation (both siblings fail).
+Fault injection changes identity availability after real lock-path resolution.
+The test observes the actual O_CREAT open and then the correct DIRECTORY_CHANGED
+refusal. Windows removes the ephemeral lock on close; this is a write-fence gap,
+not evidence that settings in a replacement directory were overwritten. It is
+distinct from the acknowledged final compare/settings-replace syscall gap.
+
+F6 [P2, must-close]: a settings-path resolution OS error is classified as IDENTITY
+instead of IO, across all four entry points.
+  Node: test_settings_path_resolution_os_error_keeps_io_code[doctor]
+  Failure: test_review.py:284, assert G6_E_STATUSLINE_IO in diagnostic.
+  Cause: src/g6/cli/setup.py:385/:387 catches target.resolve() OSError and raises
+  identity_refusal from None. The directory-handle identity query itself succeeds.
+  Base: FAIL, same diagnostic (all four siblings fail).
+This is a PermissionError while resolving the settings filename hint, not inability
+to read filesystem identity. The new PathRefused classifier does not cover this
+separate wrapper. Settings/evidence bytes remain unchanged and paths stay masked.
+
+F7 [P2, must-close]: an incomplete rollback's inventory omits its anonymous staging
+file when writing the rollback intent and cleaning that temp both fail.
+  Node: test_incomplete_rollback_inventory_includes_anonymous_staging
+  Failure: test_review.py:266, assert path.name in diagnostic.
+  Cause: src/g6/cli/setup.py:823's inventory only knows snapshot destinations,
+  the journal, settings and the transaction-named stage (:846); _write_bytes
+  creates anonymous staging at :249 and cleanup can fail at :274.
+  Base: FAIL at the same inventory assertion (the base provides no inventory).
+EXDEV at settings replacement starts rollback. A PermissionError at rollback
+journal replacement followed by an unlink failure leaves a real anonymous temp.
+The message correctly retains IO and masks paths, but lists no such temp. Head
+lists allowance, backup, epoch and journal while omitting the observed leftover.
+Keep an inventory of temps actually allocated by this operation; no ownership of
+arbitrary pre-existing files is requested. This concerns failed-rollback disclosure,
+not the prior review's observation about retaining unbound temps after a crash.
+
+F8 [P2, must-close]: unknown receipt/journal evidence refuses without CHANGED or
+the settings-file manual step.
+  Node: test_unknown_owned_evidence_keeps_changed_code_and_manual_step[missing-original-doctor]
+  Failure: test_review.py:307, assert G6_E_STATUSLINE_CHANGED in diagnostic.
+  Cause: src/g6/cli/setup.py:509 and :872 raise uncoded ValueErrors; doctor.py:359
+  selects the settings-file operator step only when CHANGED is present.
+  Base: FAIL, same uncoded messages (all eight siblings fail).
+Remove original from a real identity-bound receipt, or replace a real journal's
+state with an unknown value. Every entry point safely preserves bytes but returns
+only 'receipt does not belong' or 'journal is invalid'. Doctor recommends retrying
+removal, which still refuses, without the required file-specific manual edit step.
+
+3. ANSWERS TO (a)-(f)
+
+(a) Twenty ordinary foreign-number nodes pass at head, including -0, 1E+400,
+tiny and opaque exponents, long mantissas and nested forms. Eight BOM/escape/string
+controls pass. Sixteen actual NaN/Infinity/comment inputs refuse with CHANGED,
+the manual step and no mutation, as documented; text inside strings is accepted.
+Successful tested outputs parse as strict JSON. Exceptions: foreign surrogates
+block recovery (F2), and duplicate pairs lose numeric tokens (F3).
+
+(b) F4 and F5 leave gaps in the identity diagnostic and lock write fence. The nine
+prior real Windows rename probes and prior real junction controls pass when rerun
+through this snapshot harness. No overwritten replacement-settings bytes were
+reproduced. Actual subst/remount or junction-retarget timing was not established.
+
+(c) F4, F6 and F8 give the wrong or missing code/manual step. The 188-node core
+wrapped-error file passes, including the corrected lock test double. Ordinary
+changed-owned, busy and path-masking regression controls pass. No raw OS-error
+absolute path disclosure was reproduced. F2 exposes a raw Python encoding error.
+
+(d) Focused repair tests confirm EXDEV rollback restores absent/present ancillary
+bytes, and a journal survives an interrupted ancillary restore. Eight new real
+repeated-crash probes also pass: two crashes per rollback before/after allowance,
+backup, generation and final journal retirement, followed by successful recovery.
+Those checks compare all authoritative bytes and the journal-named stage. As in
+the prior review, anonymous pre-replace crash temps are not assumed recoverable
+ownership evidence. The separate install-crash case loses prior snapshots (F1),
+and failed rollback can omit an operation-created temp from disclosure (F7).
+
+(e) Setup, removal, recovery and doctor share the surrogate, duplicate-token,
+resolution-error and invalid-evidence outcomes. Doctor is not an escape route;
+F1 is particularly misleading because it reports a clean recovery while leaving
+changed ancillary bytes. Ordinary named-cause and retry guidance regressions pass.
+
+(f) The restated node retains token-verbatim, parsed-structure and strict-JSON
+checks, so allowing whitespace changes does not weaken the stated ruling. Three
+direct positive invocations and three in-memory plain-json.loads mutation probes
+pass: each mutant is rejected by the actual lead test. No production file was
+edited for this experiment. The second note changes only the lock double signature;
+all 188 assertions in that file pass. No new MCP name or product GUI/TUI was added
+by the reviewed diff.
+
+Regression evidence (not new reviewer findings):
+  python tests/_review_wimpfu2r2/run_review.py 7a872f99 regression_prior_review.py regression_lock_double.py regression_test_wire_improve_fu2_repair2.py
+  242 passed = 39 prior-review nodes + 188 core error nodes + 15 repair-2 nodes.
+  Log: result-7a872f99-3b7ff103.txt.
+The first regression attempt lacked the prior rename helper copy; that harness
+import issue was corrected and the entire selection rerun successfully.
+
+4. UNREPRODUCED SUSPICIONS
+
+No further defect is asserted. Physical separate-volume behavior, actual subst
+changes, remounts and racing junction retargets remain unestablished. Injected
+EXDEV, access and identity errors are identified as fault injection, not physical
+ACL or volume measurements. POSIX execution is outside this Windows review.
+The acknowledged final compare/replace gap and all user-listed known failures
+are excluded. This is bounded evidence, not a claim of exhaustive correctness.
+
+5. TESTS THE SANDBOX STOPPED
+
+None. All 92 authored head nodes ran, including real subprocess deaths. The
+regression junction and nine real-rename nodes ran successfully. The 14 base
+skips are feature-version skips described above, not WinError 5 or ACL failures.

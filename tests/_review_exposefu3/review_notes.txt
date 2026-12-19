@@ -1,0 +1,256 @@
+Adversarial review 3 of claude/050-expose-inert-fu, 2026-12-09
+Production range: 61dde835..f0422909; branch origin: 7f3184f3.
+This is the last-repair review. No production repairs or commits were made.
+
+1. VERDICT
+
+Defects detected: four must-close findings, plus two reproduced limits.
+All six have reviewer-written failing tests run against archived f0422909.
+The new suite has 12 failing cases and 8 passing controls. On 61dde835 it
+has 11 failing cases and 9 explicit applicability skips. The new fallback
+selector fault is specific to repair 3; the other failures are inherited.
+The known FU2-2 durable/live interruption gap is NOT a new finding here.
+
+Intent: through existing MCP tools, publish and report only evidence current
+for the evaluator inputs; preserve coherent publications and saved lineage;
+return a complete blocked fallback on interrupted reply construction; retain
+solver/door behavior. No new MCP tool name is proposed or required.
+
+Risk/check map:
+  re-entrant publication after reaffirmation -> FU3-1;
+  a reader spanning the snapshot swap -> FU3-2;
+  incomplete effective evaluator cache identity -> FU3-3;
+  a second interrupt in fallback selection -> FU3-4;
+  work-phase interrupts and unversioned host writes -> L1/L2 limits;
+  full-content changes, legacy migration, retained publications, reply-lock
+  contention/release and shutdown propagation -> test_fu3_controls.py;
+  prior fixes and solver/door -> unchanged archived regression tests.
+
+Rerun from this worktree:
+  python tests/_review_exposefu3/run_snapshot.py f0422909
+  python tests/_review_exposefu3/run_snapshot.py 61dde835
+  python tests/_review_exposefu3/run_snapshot.py f0422909 --focused-regressions
+  python tests/_review_exposefu3/run_snapshot.py f0422909 --regressions
+
+The runner git-archives the named production revision, copies only this
+review's Python harness into it, and logs the full SHA, command and output.
+Every subprocess has fresh worktree-local G6_HOME, CODEX_HOME,
+CLAUDE_CONFIG_DIR and TEMP/TMP/TMPDIR; individual test fixtures further
+isolate their homes. Installed dependencies are shared, not git-archived.
+Result logs: result_head_final.txt, result_baseline_final.txt,
+result_head_focused_regressions.txt, result_head_regressions.txt.
+
+2. FINDINGS
+
+All node names below have prefix tests/_review_exposefu3/test_fu3.py::.
+All production locations refer to f0422909, not the baseline.
+
+FU3-1. Re-entrant successor during reply construction escapes reaffirmation.
+P1, MUST-CLOSE under the explicit instrumentation/reply-time freshness scope.
+
+Node: test_reentrant_successor_during_reply_must_invalidate_outer_evidence
+      [builder|serializer]
+Failure: test_fu3.py:34 -> fu3_support.py:54: qualified-draft instead of
+blocked-escalated. Both variants run and fail.
+Cause: server.py:352-358 validates before calling the builder/serializer,
+then returns their result without checking the publication again. Its
+RLocks permit same-thread re-entry. Library.fork (library.py:199-204)
+copies entries, so the old entry object checked at :353 is not updated
+when the newer publication supersedes it.
+
+The outer real MCP revalidate publishes child 002. Instrumentation at the
+actual adapter or serializer boundary invokes the real revalidate handler
+for 002, exactly the handler self_debug also calls directly. The nested
+operation really evaluates and publishes successor 003 and returns a
+qualified draft. The test confirms live 002.superseded_by == 003, yet the
+outer reply still gives qualified evidence for 002 and says its successor
+is None. No evaluator result or commit is faked. This is a same-thread
+instrumented-handler reproduction with autosave unset, not a claim that
+two ordinary uninstrumented threads can enter the held local locks.
+61dde835: FAILS in both variants.
+
+FU3-2. A real MCP leaderboard reader combines two publications.
+P2, MUST-CLOSE under the explicit no-mixed-reader requirement.
+
+Node: test_mcp_leaderboard_reads_one_publication
+Failure: test_fu3.py:104, observed reply is neither the before nor the after
+snapshot: only the original row is listed, but selection_pressure.toy is 2.
+Cause: server.py:623-626 independently reads leaderboard rows, promotable
+kinds and selection pressure through the live Library facade, without
+retaining a single Publication or a read lock across the whole response.
+The single reference assignment at :343 does not make separate reads atomic.
+
+A barrier wraps the real Library.leaderboard call after it has made its
+rows. A second thread completes a real MCP revalidation and publication
+before the reader proceeds to the counters. The before reply has one row
+and counter 1; the after reply has two rows and counter 2. The observed
+one-row/counter-2 reply belongs to neither publication. The entry ids and
+counters are real, and the test does not mutate either one.
+61dde835: FAILS, inherited reader behavior.
+
+FU3-3. Cached evaluation ignores the explicitly requested replay budget.
+P2, MUST-CLOSE: the returned evidence describes a different evaluation.
+
+Node: test_cached_evaluation_honours_explicit_replay_budget
+Failure: test_fu3.py:45:
+  actual   (budget, status, mean_benefit) = (20, checked, 0.05625)
+  expected from real evaluation         = (1, provisional, 0.0).
+Cause: library.py:213-229 hashes spec, domain spec and trace; :266-273
+uses that key to return an earlier entry without considering the evaluate
+call's budget argument. Including domain.budget is not the same thing:
+the actual replay receives the separate argument at library.py:281.
+
+After the initial budget-20 evaluation, a real MCP evaluate_abstraction
+request for budget 1 returns the old checked entry. A real MCP revalidate
+with budget 1 establishes the provisional/zero-benefit result. The test
+checks the actual replay budget/status/benefit rather than merely requiring
+a different entry id. This is not a SHA collision or formatting allegation.
+61dde835: FAILS with the same mismatch.
+
+FU3-4. A second interrupt selecting the precomputed fallback escapes.
+P2, MUST-CLOSE under the stated repeated-interrupt/fallback guarantee.
+
+Node: test_interrupt_selecting_precomputed_fallback_is_contained
+Failure: test_fu3.py:144 -> fu3_support.py:53:
+  {escaped: KeyboardInterrupt, message: second interrupt selecting fallback}.
+Cause: server.py:438 returns _MINIMAL_BLOCKED_JSON[operation] from the
+except suite, outside the protected try at :435-436. revalidate's outer
+exception suite (:711-712) does not contain a further KeyboardInterrupt guard.
+
+The real MCP request references a missing entry, establishing a real KeyError
+refusal. A serializer fault raises the first KeyboardInterrupt. A Python
+line-trace fault delivers exactly one further KeyboardInterrupt at the actual
+fallback-return line, after the first is caught. Both injections are asserted
+to have fired. No blocked envelope reaches the client. This is two finite
+interrupts, not an infinite interrupt storm or a monkeypatch of the fallback
+dictionary. The previous builder-then-serializer repeated-abort tests pass;
+they do not reach this final selector fault.
+61dde835: NOT APPLICABLE, explicit skip: no unified guarded fallback selector.
+
+L1. Work-phase KeyboardInterrupt still escapes several other tool boundaries.
+LIMIT: the literal FU2-4 claim guards reply building/serialization, not all
+work before those phases. Count this as a scope limit, not a newly introduced
+regression or a fifth must-close under that narrower claim.
+
+Node: test_interrupt_before_publication_returns_complete_failure[OP], OP =
+  evaluate_abstraction, revalidate, refine_abstraction, record_evaluation,
+  save_state, load_state.
+Failure for all six: test_fu3.py:80 -> fu3_support.py:53, escaped KeyboardInterrupt.
+Cause: server.py:568, :610, :689, :711, :906, :929 catch specific Exceptions
+or Exception, not KeyboardInterrupt. Only tightening has its broad work guard
+at :774. The injected dependency is _commit_locked before any disk/live write.
+
+All six calls use real MCP dispatch and reach the commit dependency, which
+raises one KeyboardInterrupt. File bytes and full live state remain unchanged,
+and another thread acquires both local locks afterwards. This does not allege
+a lock leak or the known post-CAS publication gap.
+61dde835: FAILS for all six.
+
+L2. Direct Python append bypasses publication generation and reply freshness.
+LIMIT: direct host object mutation is explicitly retained as mutable Python
+behavior in Publication's docstring; this is not an ordinary MCP writer path.
+
+Node: test_direct_python_append_after_commit_cannot_reaffirm_old_trace
+Failure: test_fu3.py:162 -> fu3_support.py:54, qualified-draft instead of blocked.
+Cause: server.py:114-115 exposes the underlying domain's append method;
+domain.py:181-191 appends in place without a library generation update;
+server.py:352-358 reaffirms generation, not current trace content.
+
+An autosave instrumentation callback directly appends x=.05, objective=100
+through the retained Python domain handle after commit and before reply.
+The reply positively reports the 40-row evidence although the trace now has
+41 rows. A subsequent real MCP revalidation rejects the same spec on that
+current trace. The supported MCP record_evaluation path remains staged and
+its prior freshness tests pass. Host writes therefore remain outside the
+claimed immutable snapshot boundary and must not be silently included in it.
+61dde835: FAILS, inherited direct-host mutation limit.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Retaining Publication directly across ordinary MCP revalidation and trace
+append passes the new control: old entries, counters, domains and saved tokens
+remain old. The server's live facade readers can still combine publications
+(FU3-2); re-entrant handlers can supersede during reply construction (FU3-1).
+Direct Python domain mutation is still unversioned (L2). No claim that the
+single STORE_ATTR itself tears into several Python references is made.
+
+(b) The unchanged independent-process CAS, contention, crash-release, malformed
+generation, pre-rename I/O and successor-after-save tests execute in the
+regression runs. The new real two-server reply-lock control shows a contender
+refuses immediately while reply construction owns the disk lock, preserving
+bytes; after release a reload/retry commits. The legacy no-generation state
+with missing evidence keys migrates to generation 1 and reevaluates. The known
+two publication-interrupt cases remain failures, not new findings. No new
+ordinary two-process lost-update or stale-durable-successor reply was found.
+
+(c) Three full 64-hex SHA-256 digests are used. Spec key-order invariance,
+same-length value changes, trace order, parameter bounds, direction, objective
+name and domain budget are checked. NaN trace values are refused by hashing.
+Missing legacy keys are misses. Effective replay budget is absent (FU3-3).
+The passing scope probe also establishes that Python-equal -0.0 and 0.0 trace
+values get different keys, and composed/decomposed Unicode strings remain
+distinct. This is lexical JSON identity, not numeric or Unicode normalisation.
+No false-hit SHA collision or Unicode-induced stale positive was reproduced.
+
+(d) Inspected refusal builders use _guarded_reply; no direct serialization of
+an error dictionary bypass was found. Existing repeated builder/serializer
+abort tests pass, as do new normal error serialization tests for RuntimeError
+and KeyboardInterrupt and shutdown propagation for SystemExit/GeneratorExit.
+The fallback selector remains interruptible outside its own try (FU3-4).
+Work-phase KeyboardInterrupt coverage is narrower than tightening (L1).
+The pre-commit fault tests confirm locks release and disk/live remain unchanged.
+
+(e) Exact regression results and environment limits are recorded below. Solver
+answer selection/capping, recursive labels and door/provenance cases in the
+prior reviews ran unchanged. The certificate-bound door.py was not edited.
+No new MCP tool or implementation code was added by this review.
+
+4. UNREPRODUCED SUSPICIONS
+
+Generation ABA after arbitrary external file rollback/replacement; hard-link
+or lock-path aliases; power-loss/fsync behavior; stale restore after a second
+process replaces the file between load and publication; and semantically
+relevant floating-point changes after multidimensional parameter-key
+reordering remain unestablished. Signed-zero lexical misses are established,
+but no downstream harmful selection-pressure change was reproduced for them.
+Other read tools could span publications; FU3-2 establishes leaderboard only.
+No unlimited-interrupt guarantee or exhaustive bytecode fault campaign is
+claimed. None of these suspicions is counted as a finding.
+
+5. TESTS THE SANDBOX STOPPED / REGRESSION LIMITS
+
+None of the 20 new cases was stopped by the sandbox. Worktree-local temporary
+fixtures avoid pytest's private basetemp ACL issue without changing permissions.
+No WinError 5 or missing isolation backend blocked a new reproduction.
+
+Focused unchanged regression run (result_head_focused_regressions.txt):
+  2 failed, 405 passed, 4 skipped, 1 deselected, 200.06 seconds.
+  The only failures are the two explicitly known FU2-2 publication interruptions.
+  This includes all six prior-review directories and core expose_inert_repair3,
+  expose_inert_fu_repair1, expose_inert_fu_repair2, expose_inert_fu_repair3.
+  All runnable cases in that selection apart from the known two pass.
+
+Broad archived regression run (result_head_regressions.txt):
+  16 failed, 467 passed, 4 skipped, 1 deselected, 22 xfailed, 199.67 seconds.
+  Two failures are the expressly known FU2-2 interruptions, not new findings.
+  Twelve failures in tests/core/test_expose_inert.py are installed FastMCP
+  3.4.2 lacking get_tools (two describe cases, ten g6_invoke cases). Four
+  existing prior-review cases skip for that same declared dependency mismatch.
+  test_the_token_adapter_issues_and_consumes_once_directly fails looking up
+  authorized; its cause was not attributed to this range or turned into a
+  finding, since no new reproduction was written for it.
+  test_issuance_patch_applies_and_removes_retired_detector cannot check the
+  absent .build/bound_hunks_expose.patch: that file is not in the named git
+  archive. This is an unavailable issuance artifact, not an ACL failure.
+  The 22 expected failures are the existing certificate-issuance expectations.
+  The retired-detector certificate test was deselected as directed.
+
+All artifacts and writes are under tests/_review_exposefu3/, including named
+revision snapshots, test homes and logs. No network, model calls, host
+codex/claude programs, commits or subagents were used.
+
+Process deviation: during initial skill discovery I read three installed
+SKILL.md instruction files under the real .codex skill/plugin directories,
+contrary to the task's no-real-.codex rule. No user settings, credentials or
+real .claude files were read or written. All subsequent review reads/writes
+were confined to the worktree (apart from ordinary installed Python imports).

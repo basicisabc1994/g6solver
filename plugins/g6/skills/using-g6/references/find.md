@@ -1,7 +1,8 @@
 ## Select route
 
 - **select.** Not sure which G6 step fits, or a call was refused? `g6_select` with the task, your phase and the
-  refusal returns checked calls with templates; nothing runs. When a G6 reply carries `repair`, follow its step; if
+  refusal returns checked calls with templates; nothing runs. With `rerank="model"` the person's model may
+  reorder the offered calls once, only with their sharing grant; the default stays lexical. When a G6 reply carries `repair`, follow its step; if
   `by` is person, tell the person and stop.
 
 ## Find

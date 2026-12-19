@@ -38,7 +38,9 @@ def repo(tmp_path, home, monkeypatch):
 def _report(repo, tmp_path, task=TASK_TEXT, name="s"):
     (tmp_path / name).mkdir(exist_ok=True)
     done = loop_state(1, done=True, ending="clean")
-    assert adapters.observe_loop(repo, task, tmp_path / name, done, Step("stop", "clean"), at=at(0)) == ""
+    returned = Step("stop", "clean")
+    returned.text = "synthetic returned report"  # ADAPTED: the report gate now needs the real Step.text fixture field.
+    assert adapters.observe_loop(repo, task, tmp_path / name, done, returned, at=at(0)) == ""
 
 
 def _ids(repo, task=TASK_TEXT):

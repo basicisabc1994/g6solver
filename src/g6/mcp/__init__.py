@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """g6-mcp — a stdio MCP server exposing G6's progressive discovery surface.
 
-71 tools: six discovery tools, ``g6_help``, ``g6_find``, ``g6_describe``, ``g6_invoke``, ``g6_components`` and ``g6_compose``;
+72 tools: six discovery tools, ``g6_help``, ``g6_find``, ``g6_describe``, ``g6_invoke``, ``g6_components`` and ``g6_compose``;
 ``g6_select``, the staged selector: checked next calls for the agent's situation, and a reroute after a refusal
 (``g6.mcp.selector``);
 ``g6_allowances`` for both providers' quota windows and advisory pacing (``g6.allowance``);
@@ -32,7 +32,8 @@ dialog, on their machine, and return cited, re-read passages only from sources s
 Three workflow-record tools (``g6_workflow_export``, ``g6_workflow_correct``, ``g6_workflow_delete``) let the person look at,
 correct and delete what G6 recorded about its own review work, through files they open and the client's own dialog;
 ``g6_suggestion_decide`` asks the person to adopt, dismiss or reopen one suggestion G6 showed, and takes no decision
-itself; ``g6_feedback`` keeps feedback the person volunteers and, only if they opted in, may ask them one question a
+itself; ``g6_record`` reads back the record's counts, findings and events by the event ids the card at done cites;
+``g6_feedback`` keeps feedback the person volunteers and, only if they opted in, may ask them one question a
 week in the client's dialog (``g6.mcp.workflow``).
 ``g6_learning_history`` reads local check-result metadata and offers forgetting through the client's dialog.
 Twelve distillation routes (``g6.mcp.distill``): ``g6_failure_record`` records field failures;
@@ -41,6 +42,9 @@ Twelve distillation routes (``g6.mcp.distill``): ``g6_failure_record`` records f
 read measured state and predict without granting authority; ``g6_extend`` records capability requests;
 ``g6_research_start``, ``g6_research_stop``, ``g6_research_status`` and ``g6_research_digest`` control
 bounded host research. Research needs owner authority and trusted host capabilities.
+A client lists each tool with a short description; the server's instructions name the tool families, and
+``g6_describe`` of a family gives its members with call templates, of a tool its full description
+(``g6.mcp.families``).
 Install
 with ``pip install "g6[mcp] @ git+https://github.com/basicisabc1994/g6solver"`` and register with ``claude mcp add g6 -- g6-mcp`` (or, for Codex,
 ``codex mcp add g6 -- g6-mcp``). There is no account, key or network service.
@@ -180,9 +184,30 @@ def invoke_reply(component: str, op: str, params_json: str = "{}", *, registry: 
     allow = allowed_sensitive() if allow_sensitive is None else allow_sensitive
     from g6.core.registry import ComponentRegistry, get_registry
     target = registry if registry is not None else get_registry()
-    reply = invoke_checked(component, op, params, allow=allow, registry=target, request_id=request_id,
-                          how_to_allow="This op is sensitive. The person must allow it themselves. "
-                                       "Tell the person and stop.")
+    # Keep the certificate-bound registry and block intact. Only the built-in
+    # grounding producer gets the advisory reply adapter; custom registries do not.
+    from contextlib import nullcontext
+    from g6.core import semantic
+    from g6.grounding.grounding_block import GroundingBlock
+    grounding = (type(target) is ComponentRegistry and component == "grounding" and
+                 component in target.names() and target.refs[component].module == "g6.grounding" and
+                 target.get_class(component) is GroundingBlock)
+    from copy import deepcopy
+    original_params = deepcopy(params) if grounding else None
+    with semantic.request(llm=None) if grounding else nullcontext():
+        reply = invoke_checked(component, op, params, allow=allow, registry=target, request_id=request_id,
+                              how_to_allow="This op is sensitive. The person must allow it themselves. "
+                                           "Tell the person and stop.")
+    if (grounding and isinstance(reply.get("result"), dict) and reply["result"].get("op") == op and
+            op in ("check_claim", "check_claims", "coverage")):
+        from g6.grounding.advisory import GroundingInput, add_model_readings
+
+        # Only a host-supplied reading caller may spend. Reuse its budget and
+        # consent scope; an implicit request remains lexical even when the
+        # person configured a default provider for other components.
+        data = GroundingInput.model_validate({**original_params, "op": op})
+        with semantic.use_request():
+            add_model_readings(reply["result"], data)
     if op == "help" and reply.get("ok"):
         from g6.core.agent_guidance import help_for_agent
 
@@ -236,6 +261,8 @@ def build_server(surface: Any = None) -> Any:
     server = FastMCP("g6", instructions=TEXT)     # when to call G6, before any skill is read
     from g6.mcp.cloud_consent import install, public_tool, register
     install(server)
+    from g6.mcp.wire import install as install_wire_tools
+    install_wire_tools(server)
     register(server, Context)
     from g6.mcp import knowledge
     knowledge.register(server, Context)   # the Context Engine: the person's own folders, searched locally
@@ -244,8 +271,10 @@ def build_server(surface: Any = None) -> Any:
 
     @server.tool()
     @public_tool
-    def g6_help() -> str:
+    def g6_help() -> str | dict:
         """How to use G6 from an agent. Call this first."""
+        # The wire guard can return a refusal envelope before MCP serialization.
+        # Admit that reply alongside the ordinary, unchanged help text.
         from g6.mcp.workflow import HELP as workflow_help
         return discovery.HELP + " " + workflow_help
 
@@ -263,22 +292,30 @@ def build_server(surface: Any = None) -> Any:
 
         return report(useful_parallel_work=useful_parallel_work)
 
-    from g6.mcp.catalogue import host_facts, shown_components, unloadable, unshipped_reply
+    from g6.mcp.catalogue import catalogue_reply, host_facts, shown_components, unloadable, unshipped_reply
 
     @server.tool()
-    def g6_components() -> list[str]:
+    def g6_components() -> list[str] | dict:
         """Every installed G6 component (an installed extension only once the person shares component_catalogue)."""
-        return shown_components()
+        return catalogue_reply(shown_components())
 
     @server.tool()
-    def g6_find(query: str, limit: int = 5) -> list[dict]:
+    def g6_find(query: str, limit: int = 5) -> list[dict] | dict:
         """Rank components for a task description; empty list means nothing matched."""
-        return discovery.find(query, limit, names=shown_components())
+        return catalogue_reply(discovery.find(query, limit, names=shown_components()))
+
+    registered: dict[str, Any] = {}      # this server's tools as registered, filled once the last one is
 
     @server.tool()
     def g6_describe(component: str) -> dict:
         """Maturity, ops and declared dependencies of one component, and, once the person shares host_configuration,
-        this computer's facts about it: which of its sensitive ops this server allows, which extras are installed."""
+        this computer's facts about it: which of its sensitive ops this server allows, which extras are installed.
+        A family name (the server's instructions list them) gives its members, one line each with a call template;
+        a tool name gives that tool's full description, which the tool listing shortens."""
+        from g6.mcp.families import describe
+        guidance = describe(component, registered)   # G6's own built-in text only, before the catalogue gate
+        if guidance is not None:
+            return guidance
         hidden = unshipped_reply(component)     # a name G6 did not ship, before the person shares component_catalogue
         if hidden is not None:
             return hidden
@@ -315,6 +352,8 @@ def build_server(surface: Any = None) -> Any:
     selector.register(server)            # g6_select: the staged selector over G6's own corpus; reads no repository
     from g6.mcp import workflow
     workflow.register(server, Context)   # after the consent egress above: it stays the last thing to touch a reply
+    from g6.mcp import families
+    families.install(server, registered)  # the listing's short descriptions; touches no reply
     return server
 
 
@@ -323,8 +362,10 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
     and rollback ask the person through the client (MCP elicitation); the agent never supplies the approver."""
     from g6.core.door import allowed_sensitive, is_allowed as _allowed
     from g6.mcp.consent_controls import public_instructions
-    from g6.metaharness.surface import Surface
+    from g6.metaharness.surface import Surface, wire_tool
 
+    from g6.mcp.wire import install as install_wire_tools
+    install_wire_tools(server)
     mh = surface or Surface()
     from g6.metaharness.jobs import Jobs
     jobs = Jobs()
@@ -336,7 +377,9 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
                         proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                         search: dict | None = None, import_roots: list[str] | None = None) -> dict:
         """Assess the working tree's Python patch against base on stated requirements [{id, text, checks: [pytest
-        node ids]}] plus extra tests, in confined runs. import_roots (at most 8 folders inside the repository, such as
+        node ids]}] plus extra tests, in confined runs. With requirements omitted and no intent, G6 reads candidate
+        behaviours as g6_premortem does and runs their checks as proposals only, shown in assessment.standard; none
+        passes or states a requirement (an explicit [] skips this). import_roots (at most 8 folders inside the repository, such as
         "lib") go first on the import path of every run. Optional intent, an intent contract {goal, success_criteria,
         non_goals, failure_criteria, assumptions}: each success criterion becomes a stated requirement, and each
         non-goal or failure criterion a stated obligation to keep behaviour, not established until a requirement
@@ -346,7 +389,10 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         text, at most 64 kilobytes, test: an optional node identifier in it}]: each runs confined, with no network, in a
         copy of the patch and one of the base commit's code, and is classified (counterexample, fails_on_base_too,
         not_refuted, unconfirmed_failure for a change check that fails on the patch whatever the base gives,
-        behaviour_changed or check_error). A proposed check never passes a requirement: a counterexample or a failure
+        behaviour_changed or check_error). A check may add explanations, 2 to 4 competing {id, said, predicts}, each
+        predicting a different one of those results (never check_error). assessment.explanations reads the result
+        against them: consistent with, never the cause, and changes no outcome or requirement.
+        A proposed check never passes a requirement: a counterexample or a failure
         of the change gives at most insufficient_evidence, with a reproduction in next_actions: the command G6's run
         amounted to (PYTHONPATH=src where G6 put src on the path, the import roots before the top folder as G6's run
         had them, an empty configuration where the repository has none). Anything else, a conftest or a pytest configuration say, is refused. Optional template_instances,
@@ -424,7 +470,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         # what the person confirmed for this task (g6_confirm_behaviour), read from G6's store, never an argument, and
         # read when the review executes, so an answer given while it waits is the one enforced
         return jobs.start(lambda: behaviour.reviewed(
-            review, repo, task, requirements=requirements or [], tests=tests or [], claim=claim, sources=sources,
+            review, repo, task, requirements=requirements, tests=tests or [], claim=claim, sources=sources,
             base=base, expected_artifact_digest=expected_artifact_digest, timeout_s=timeout_s, intent=intent,
             proposed_checks=proposed_checks, template_instances=template_instances, search=search,
             import_roots=import_roots or []), compact=workflow.finishing(finish, repo, task, intent))
@@ -473,6 +519,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
 
     from g6.mcp.consent import request_consent, refusal as consent_refusal
 
+    @wire_tool
     def metaharness_start(specification_json: str) -> dict:
         """Create a data-only Python application workflow: name, task with {input}, cases [{input, expected}],
         baseline_code {main.py: source defining solve(task)}, check (exact/contains/number), tolerance, seed.
@@ -488,6 +535,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
             return blocked_reply("[G6_E_INPUT_VALIDATION] specification_json: a JSON record exceeds decoder limits")
         return mh.start(specification)
 
+    @wire_tool
     async def metaharness_confirm(workflow: str, workflow_digest: str, ctx: Any) -> dict:
         """Confirm the frozen task, checks, split and baseline: the person answers in the client's dialog, bound to the
         digest they read. No dialog, a decline, a cancel, no name or a changed digest confirms nothing, each with its own
@@ -512,6 +560,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         # checked again holding the workspace's lock, immediately before it is recorded, and the digest recorded
         return mh.confirm(workflow, bound["Workflow digest"], answer=consent.answer)
 
+    @wire_tool
     def metaharness_propose_code(workflow: str, files_json: str, hypothesis: str, ctx: Any) -> dict:
         """Propose generated application code as {filename.py: source}, with a falsifiable hypothesis.
         Stores content by digest; does not edit the evaluator or activate the candidate."""
@@ -535,11 +584,13 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         return public_instructions(blocked_reply(f"{_DENIED} metaharness.{op} runs the workflow's code. "
                              "The person must allow it themselves. Tell the person and stop."))
 
+    @wire_tool
     def metaharness_evaluate_start(workflow: str, proposal_digest: str) -> dict:
         """Start a bounded evaluation job. Poll metaharness_job for its result; no approval is implied. It runs the
         workflow's code: this is sensitive; the person must allow it themselves. Tell the person."""
         return runs_code("evaluate_start") or jobs.start(lambda: mh.evaluate(workflow, proposal_digest))
 
+    @wire_tool
     def metaharness_job(job_id: str, detail: str = "compact") -> dict:
         """Read a process-local job's pending/running/completed/failed status and retained result. A finished
         g6_review_patch or g6_mission_submit job replies compactly by default: assessment.report first, then the outcome, the reasons, the
@@ -547,15 +598,18 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         file under G6's state folder); detail="full" returns the full assessment instead. Other jobs reply in full."""
         return jobs.status(job_id, detail)
 
+    @wire_tool
     def metaharness_run(workflow: str, task_input: str) -> dict:
         """Run the currently approved application version on new input as a job. It runs the workflow's code:
         this is sensitive; the person must allow it themselves. Tell the person."""
         return runs_code("run") or jobs.start(lambda: mh.run(workflow, task_input))
 
+    @wire_tool
     def metaharness_inspect(workflow: str) -> dict:
         """A declared workflow's versions, confirmations, evaluations and decisions."""
         return mh.inspect(workflow)
 
+    @wire_tool
     def metaharness_propose(workflow: str, ctx: Any, profile_json: str = "", proposer: str = "") -> dict:
         """A candidate profile (``profile_json``: acting fields only), or with none, the declared search space's
         candidates. A candidate changes nothing until it is evaluated, decided and approved by a person."""
@@ -573,21 +627,25 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
             return _blocked("G6_E_META_SCHEMA", "profile_json: a JSON record exceeds decoder limits")
         return mh.propose(workflow, session=session(ctx), profile=profile, proposer=proposer)
 
+    @wire_tool
     def metaharness_evaluate(workflow: str, proposal_digest: str) -> dict:
         """Measure a candidate against the active version on the held-out split (paired, compute-matched). It runs the
         workflow's code: this is sensitive; the person must allow it themselves. Tell the person."""
         return runs_code("evaluate") or mh.evaluate(workflow, proposal_digest)
 
+    @wire_tool
     def metaharness_decide(workflow: str, report_digest: str, proposal_digest: str) -> dict:
         """The meta-gate's decision: recommend (qualified-draft at best), refuse or block, with a G6_E_META_* code.
         A decision that is not recommend carries ``recovery``: why, and what can be done next. Tell your user."""
         return mh.decide(workflow, report_digest, proposal_digest)
 
+    @wire_tool
     def metaharness_diagnose(workflow: str) -> dict:
         """Recovery and root cause: why the active version fails on the dev split, and what can be done next (G6
         components to try as candidates, and what only your user can unblock). Changes nothing."""
         return mh.diagnose(workflow)
 
+    @wire_tool
     async def metaharness_approve(workflow: str, decision_digest: str, ctx: Any) -> dict:
         """Present digest-bound client-mediated consent, including in the proposing session.
         G6 records the supplied name; it does not authenticate human identity."""
@@ -600,6 +658,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
             return consent_refusal(consent)
         return mh.approve(workflow, decision_digest, session=who, answer=consent.answer)
 
+    @wire_tool
     async def metaharness_rollback(workflow: str, version: int, ctx: Any) -> dict:
         """Ask the person, through the client, to move back to a version they approved."""
         refused, question, binding = mh.rollback_check(workflow, version)
@@ -611,12 +670,17 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         return mh.rollback(workflow, version, answer=consent.answer, binding=binding)
 
     def g6_premortem(repo: str, task: str, intent: dict | None = None) -> dict:
-        """Before the work: what done would mean and how the task can fail, with no model call and nothing run, from
-        the task, an optional intent contract ({goal, success_criteria, non_goals, failure_criteria, assumptions}) and
-        the repository's file names. It returns the intent contract; a proposed standard, each requirement with the
-        test file it names as its stated check, or marked not_established; the competing failure hypotheses, each with
-        what would test it, ranked by nothing; and the open questions it found, three at the most: one question per
-        task is the default for what you put to the person. It is a proposal: nothing is frozen or confirmed here."""
+        """Before the work: what done would mean and how the task can fail, with nothing run, from the task, an
+        optional intent contract ({goal, success_criteria, non_goals, failure_criteria, assumptions}) and the
+        repository's files read as text. It returns the intent contract; a proposed standard, each requirement with the
+        test file it names as its stated check, or marked not_established, then candidate behaviours (status
+        candidate, each with its origin: task_text, repository_test or model_proposal; its mapped tests or missing;
+        and a cheapest_check call) from the task's own Python, the repository's tests read statically and, only where
+        the person shared this input with that provider, G6's default model (model_calls counts what was sent); the
+        competing failure hypotheses, each with what would test it, ranked by nothing; question, one input with
+        competing outcomes to put to the person through g6_confirm_behaviour (its candidate field is that tool's
+        candidates entry); and the open questions it found, three at the most. It is a proposal: nothing is frozen or
+        confirmed here, and only the person's answer turns a candidate into a stated case."""
         from g6.mcp import mission
         return mission.premortem(repo, task, intent)
 
@@ -653,7 +717,8 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         offer no other way to agree. The name the person gives is recorded as given and is not authenticated. It runs
         the repository's tests in a copy: this is sensitive; the person must allow it themselves. Tell the person. Returns a job:
         poll metaharness_job. Then call g6_mission_confirm; an objective about retries or duplicates first asks a
-        question (clarification): answer it with g6_mission_clarify."""
+        question (clarification): answer it with g6_mission_clarify. Every create starts a new mission; a dirty tree
+        is refused before the dialog. This tool never grants execution of an existing mission's patch."""
         from g6.mcp import mission
         from g6.mcp.consent import refusal, request_consent
 
@@ -705,7 +770,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
             return refusal(consent, nothing="Nothing was recorded.")
         return jobs.start(lambda: mission.confirm(mission_id, lines, sha, consent.answer))
 
-    def g6_mission_submit(mission_id: str, repo: str, claim: str = "", timeout_s: int = 300) -> dict:
+    async def g6_mission_submit(mission_id: str, repo: str, ctx: Any, claim: str = "", timeout_s: int = 300) -> dict:
         """Check your change in repo, the repository's folder, against the frozen standard. G6 never writes code: you
         change the one permitted file in the working tree, and G6 runs g6_review_patch's assessment there with the
         frozen tests as the stated checks, then the mission judges the same text on its frozen copy (so a patch that
@@ -720,9 +785,22 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         outcome is qualified-draft at best, or blocked-escalated. merge is always requires_separate_approval: merging is
         the person's own decision. This is sensitive; the person must allow it themselves. Tell the person."""
         from g6.mcp import mission
+        from g6.mcp.consent import refusal, request_consent
 
-        return mission.refused() or jobs.start(
-            lambda: mission.submit(mission_id, repo, claim=claim, timeout_s=timeout_s), compact=mission.finish)
+        denied = mission.refused()
+        if denied is not None:
+            return denied
+        found = mission.submission_execution(mission_id, repo)
+        if "mission_id" not in found:
+            return found
+        lines, who = found.get("lines", []), ""
+        if lines:
+            consent = await request_consent(ctx, found["question"])
+            if consent.status != "accepted":
+                return refusal(consent, nothing="Nothing was recorded.")
+            who = consent.answer
+        return jobs.start(lambda: mission.submit(mission_id, repo, claim=claim, timeout_s=timeout_s,
+                                                lines=lines, who=who), compact=mission.finish)
 
     def g6_mission_status(mission_id: str, detail: str = "summary") -> dict:
         """A mission's state, what it waits for and its result; detail="full" adds every step, check and receipt.

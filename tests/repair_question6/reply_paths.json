@@ -41,11 +41,14 @@
     "_import_roots": [
       "tuple(dict.fromkeys(found))"
     ],
+    "_failure_excerpt/branches": [
+      "if control.get('scope') in ('baseline', 'patch')"
+    ],
     "_failure_excerpt": [
       "mask_paths(scrub(' '.join(verification_search._failure(ran, check).split())))[:MAX_FAILURE_EXCERPT]"
     ],
     "_confined/branches": [
-      "if 'isolation' in ran and (not isolation.get('backend'))",
+      "if 'isolation' in ran and (not isolation.get('backend')) and (not environment_failure.checks(repo_tests.read_report(ran)))",
       "raise _Refused(ISOLATION_UNAVAILABLE, f\"G6 assesses a patch only from test runs inside an operating-system boundary, and none confined this one ({isolation.get('why') or 'no backend'}), so its results are not used. {BOUNDARY_HELP} Run g6 doctor: it says what this computer needs.\")"
     ],
     "_confined": [
@@ -78,12 +81,15 @@
     ],
     "_patch_imports_missing/branches": [
       "if not missing",
-      "if any((name.endswith('.py') for name in names))",
-      "if found[1]"
+      "if not lines",
+      "except (SyntaxError, ValueError, RecursionError)",
+      "if isinstance(node, ast.Import | ast.ImportFrom) and (not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1)))",
+      "if isinstance(node, ast.Import)",
+      "if not node.level and node.module"
     ],
     "_patch_imports_missing": [
       "[]",
-      "sorted((name for name in missing if any((name == mine or mine.startswith(name + '.') or name.startswith(mine + '.') for mine in added if not mine.startswith('.')))))"
+      "sorted((name for name in missing if any((name == mine or mine.startswith(name + '.') or name.startswith(mine + '.') for mine in added))))"
     ],
     "_names": [
       "any((path == head or path.startswith(head + '/') for path in files))"
@@ -122,6 +128,13 @@
       "except ValueError",
       "raise bad(str(exc))",
       "if template_instances is not None and template_instances != []",
+      "if isinstance(template_instances, (list, tuple))",
+      "if isinstance(item, verification_templates.TemplateInstance)",
+      "if verification_search.proposer_id(data.get('id') if isinstance(data, dict) else None)",
+      "if isinstance(data, dict)",
+      "raise ValueError(f'template_instances.{index}: {verification_search.PROPOSER_ID}')",
+      "if verification_search.proposer_id(one.id)",
+      "raise ValueError(f'template_instances.{index}: {verification_search.PROPOSER_ID}')",
       "except ValueError",
       "raise refused",
       "if len(instances) + len(proposed) > verification_search.MAX_CHECKS",
@@ -206,6 +219,7 @@
       "if run == 'timed_out'",
       "if said",
       "if run in repo_tests.RAN or run == 'no_tests_collected'",
+      "if run not in UNTRUSTED and environment_failure.stopped(report, check)",
       "if not report.valid or (bodies and (not report.loading_known)) or report.collection_errors_for(check) or (verdict in repo_tests.RAN and report.body_result(check) != verdict)"
     ],
     "_verdicts": [
@@ -214,6 +228,7 @@
     "_record/branches": [
       "if sources is not None",
       "if sources is not None or report.phases",
+      "if environment_failure.checks(report)",
       "if ran.get('loaded_complete') is False"
     ],
     "_record": [
@@ -225,12 +240,14 @@
       "if req.kind == 'preserve'",
       "if not checks",
       "if failing",
+      "if any((c.get('environment') for c in checks))",
       "if unrun and missing and any((c['verdict'] == 'collection_error' for c in checks))",
       "if unrun"
     ],
     "_requirement": [
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'no check was stated for this requirement', 'suggested_test': f'{test}: {req.text}'}",
       "{**out, 'status': FAILED, 'reason': 'failed on its stated checks: ' + ', '.join(failing)}",
+      "{**out, 'status': NOT_ESTABLISHED, 'reason': DETAIL, 'suggested_test': 'run g6 doctor, then retry the same stated checks'}",
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'stated checks did not run to a pass: ' + ', '.join(unrun), 'suggested_test': f\"check that {', '.join(missing)}, which the patch imports, is the package you intend and exists under that name, before installing anything; or add {test}: {req.text}\"}",
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'stated checks did not run to a pass: ' + ', '.join(unrun), 'suggested_test': f'make those checks run here, or add {test}: {req.text}'}",
       "{**out, 'status': PASSED_ON_CHECKS, 'reason': 'passed on its stated checks: ' + ', '.join((c['id'] for c in checks))}"
@@ -286,19 +303,28 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if thin",
+      "if requirements is None",
       "if intent is not None",
       "if review_evidence.default_preservation_enabled() and any((req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated))",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'requirement ids must be unique')",
       "if investigation is not None",
       "if expected_artifact_digest and artifact != expected_artifact_digest",
+      "if thin",
       "if confirmed is not None and confirmed.expectations or any((one.template == 'differential.v1' for one in instances))",
       "if proposed",
       "except ValueError",
       "raise _Refused('G6_E_INPUT_VALIDATION', str(exc))",
+      "if not isinstance(before, verification_search.ExecutionSnapshot)",
+      "except LETS_THROUGH",
+      "raise *",
+      "except (OSError, repo_tests.CopyNotRun, repo_tests.RepoRefused)",
+      "if thin",
       "if reuse_checks",
       "if intent is not None and type(intent) is ProposalIntent",
       "if confirmed is not None and confirmed.expectations",
       "if model_free_probes.enabled(config)",
+      "if candidates is None",
       "except LETS_THROUGH",
       "raise *",
       "except repo_tests.RepoRefused",
@@ -308,7 +334,8 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, **{'reuse_checks': True} if reuse_checks else {}, **{'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if intent is not None and type(intent) is ProposalIntent else {}, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve, **{'session_folder': session_folder} if model_free_probes.enabled(config) else {})",
+      "reviewed",
+      "candidate_standard.annotate(reviewed, candidates, claim)",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -454,6 +481,7 @@
       "if second['verdict'] in UNTRUSTED",
       "if second['verdict'] == repo_tests.RUN_INCONSISTENT",
       "if second['verdict'] == repo_tests.CRASHED",
+      "if any((v.get('environment') for v in _verdicts([rel], second).values()))",
       "if unusable(2, second)",
       "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
       "if second['verdict'] not in repo_tests.RAN",
@@ -494,6 +522,7 @@
       "if model_free_probes.enabled(config)",
       "if second",
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
+      "if stop_change",
       "if retained",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if isinstance(before, verification_search.ExecutionSnapshot)",
@@ -559,10 +588,16 @@
       "if mf is not None",
       "if investigation",
       "if confirmed is not None",
+      "if any((one.explanations for one in proposed))",
+      "if search is not None",
       "if reuse_checks"
     ],
     "_assess.reason/branches": [
       "if node"
+    ],
+    "_assess.environmental/branches": [
+      "if trusted",
+      "if raised"
     ],
     "_assess.unusable/branches": [
       "if ran.get('verdict') not in repo_tests.RAN",
@@ -624,7 +659,7 @@
       "{'checks': ids, 'why': f'G6 could not run them again ({type(exc).__name__})'}",
       "{'checks': ids, 'why': 'the run again is not read: it loaded code from outside the tree, or began on another working tree'}",
       "{'checks': ids, 'why': f\"the run again gave no result ({ran.get('verdict')})\"}",
-      "{'checks': ids, 'verdicts': {check: observation(found) for check, found in _verdicts(ids, ran).items()}, 'receipt': ran.get('receipt', ''), 'seconds': ran.get('seconds', 0.0)}"
+      "{'checks': ids, 'verdicts': {check: observation(found) for check, found in _verdicts(ids, ran).items()}, 'receipt': ran.get('receipt', ''), 'seconds': ran.get('seconds', 0.0), 'custody_receipt': ran.get('custody_receipt', ''), 'source_before': ran.get('source_before', '')}"
     ],
     "_check_shas/branches": [
       "if check in found or path.is_symlink() or (not path.is_file()) or (not path.resolve().is_relative_to(top))",
@@ -659,6 +694,7 @@
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
       "if _left(deadline) < 1",
       "if getattr(change, 'repo', None) is not None",
+      "if environmental is not None",
       "if 'isolation' in ran",
       "if elsewhere",
       "if ran.get('verdict') not in _READABLE_AT_BASE",
@@ -684,6 +720,8 @@
       "if out.get('baseline_withheld')",
       "if withheld == 'no_result' and out.get('baseline') in repo_tests.RAN",
       "if out['baseline'] == repo_tests.FAILED",
+      "if _verdicts([rel], out)[rel].get('environment')",
+      "if raised",
       "if out.get('verdict') == repo_tests.FAILED",
       "if out.get('baseline') == 'passed' and out.get('patched') in (repo_tests.FAILED, 'collection_error')",
       "if out.get('verdict') == 'passed'",
@@ -739,8 +777,10 @@
       "if codes & DEFECT_CODES",
       "if 'evidence' in stages",
       "if first_action and outcome == INSUFFICIENT",
+      "if 'environment' in codes",
       "if unknowns",
       "if run.get('provenance') == 'library'",
+      "if selection_audit is not None",
       "if investigation",
       "if neighbourhood is not None",
       "if investigation",
@@ -749,13 +789,14 @@
       "if confirmed is not None",
       "if observations",
       "if search",
+      "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None",
       "if library_block"
-    ],
-    "_reply": [
-      "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
     ],
     "_reply.investigator_detail": [
       "patch_report._investigator_text(text, reading)"
+    ],
+    "_reply": [
+      "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
     ]
   },
   "src/g6/harness/patch_report.py": {
@@ -773,6 +814,15 @@
       "form.format(f\"the evidence issuer refused the review's inputs, so it counts nothing ({code('assessment.requirement_evidence')})\")",
       "''",
       "form.format(f'evidence {shown}, and the evidence issuer: {said}')"
+    ],
+    "_pytest_argument/branches": [
+      "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",
+      "if os.name == 'nt'"
+    ],
+    "_pytest_argument": [
+      "value",
+      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
+      "shlex.quote(value)"
     ],
     "_plain": [
       "code(f'python -m pytest {_pytest_argument(node)}', None)"
@@ -812,6 +862,14 @@
       "f'the agent reports {count} passed; G6 did not run it'",
       "f\"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it\""
     ],
+    "_code_text/branches": [
+      "if isinstance(value, str)",
+      "if ch.isprintable()",
+      "if limit is not None and len(text) > limit"
+    ],
+    "_code_text": [
+      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
+    ],
     "code/branches": [
       "if literal or confirmed",
       "if limit is not None and len(text) > limit",
@@ -834,6 +892,12 @@
     ],
     "_headline": [
       "f'**{plain}** ({outcome}). Qualified draft: merging needs your separate approval.'"
+    ],
+    "_investigator_text": [
+      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
+    ],
+    "_investigator_text/branches": [
+      "if record"
     ],
     "_findings/branches": [
       "if r['code'] in TO_DO",
@@ -859,7 +923,7 @@
       "[[item[0] + ' Not labelled by you.', *item[1:]] if item else [] for item in items]"
     ],
     "_missing": [
-      "[[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
+      "environment + [[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
     ],
     "_shown/branches": [
       "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
@@ -971,6 +1035,9 @@
     "_execution_limit": [
       "LIMIT"
     ],
+    "_investigated.model_text": [
+      "_investigator_text(value)"
+    ],
     "_investigated/branches": [
       "if omitted",
       "if results"
@@ -999,6 +1066,7 @@
       "if assessment.get('confirmed_expectations')",
       "if one.get('check')",
       "if assessment.get('not_checked')",
+      "if audit is None",
       "if ledger"
     ],
     "render": [
@@ -1013,6 +1081,9 @@
     "_set_lines": [
       "[f\"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}\" if one.get('left_out') else f\"- Ran {code(one['label'])} ({kind}): {_inert(one.get('ran'))} probes.\", *[f'  - Refused: {code(why, 200)}' for why in (one.get('refused') or [])[:2]]]",
       "[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}. Reported visibility: \" + ('hidden from the agent.' if one.get('hidden') else 'the agent could read it.') + ' G6 did not run it.' + ''.join((f' Reported refusal: {code(why, 200)}.' for why in (one.get('refused') or [])[:2]))]"
+    ],
+    "_timeout_lines": [
+      "['- Timeout disclosure: ' + code(notice, 300) + '.' for notice in record.get('timeout_not_enforced', [])]"
     ],
     "_loop_lines/branches": [
       "if critic is None",
@@ -1178,13 +1249,15 @@
       "if known",
       "if known",
       "if known",
+      "if any((r.get('code') == 'environment' for r in assessment.get('reasons', [])))",
       "if reproduced",
       "if known and runs"
     ],
     "card": [
-      "{'checked': {'runs': runs, 'by': by, 'artifact': one.get('artifact_sha256', ''), 'base': base, 'record_status': status, 'unchecked': bool(unchecked_reason), 'reason': reason, 'model_relation': model_relation(data.get('agent', ''), data.get('reviewer', '')), 'model_calls': data.get('model_calls') if known else None}, 'caught': {'reproduced': reproduced, 'integrity': data.get('integrity_reasons') if known else None, 'unconfirmed': data.get('unconfirmed') if known else None}, 'repaired': repaired, 'open': open_count, 'labels': labels, 'unlabelled_open': unlabelled, 'identities_incomplete': bool(known and check_counts['identities_incomplete']), 'left_by_agent': data.get('left_by_agent', 0) if known else None, 'agent_reason': loop.get('left', '') if known and data.get('left_by_agent') else '', 'not_checked': {'not_established': data.get('not_established') if known else None, 'skipped': data.get('checks_skipped') if known else None, 'standing': list(assessment.get('not_checked') or [])}, 'needs_you': {'merge': True, 'questions': data.get('questions') if known else None, 'unknowns': data.get('unknowns') if known else None, 'open_findings': open_count}, 'ending': data.get('ending') or ('open' if reproduced else 'clean' if known and runs else 'untested'), 'justification': [{'event_id': e['event_id'], 'kind': e['kind'], 'sha256': evidence.digest(e)} for e in events]}"
+      "{'checked': {'runs': runs, 'by': by, 'artifact': one.get('artifact_sha256', ''), 'base': base, 'record_status': status, 'unchecked': bool(unchecked_reason), 'reason': reason, 'model_relation': model_relation(data.get('agent', ''), data.get('reviewer', '')), 'model_calls': data.get('model_calls') if known else None}, 'caught': {'reproduced': reproduced, 'integrity': data.get('integrity_reasons') if known else None, 'unconfirmed': data.get('unconfirmed') if known else None}, 'repaired': repaired, 'open': open_count, 'labels': labels, 'unlabelled_open': unlabelled, 'identities_incomplete': bool(known and check_counts['identities_incomplete']), 'left_by_agent': data.get('left_by_agent', 0) if known else None, 'agent_reason': loop.get('left', '') if known and data.get('left_by_agent') else '', 'not_checked': {'not_established': data.get('not_established') if known else None, 'skipped': data.get('checks_skipped') if known else None, 'standing': list(assessment.get('not_checked') or [])}, 'needs_you': {'merge': True, 'questions': data.get('questions') if known else None, 'unknowns': data.get('unknowns') if known else None, 'open_findings': open_count, **({'environment': True} if any((r.get('code') == 'environment' for r in assessment.get('reasons', []))) else {})}, 'ending': data.get('ending') or ('open' if reproduced else 'clean' if known and runs else 'untested'), 'justification': [{'event_id': e['event_id'], 'kind': e['kind'], 'sha256': evidence.digest(e)} for e in events]}"
     ],
     "card_lines/branches": [
+      "if value.get('needs_you', {}).get('environment')",
       "if checked.get('unchecked')",
       "if value.get('identities_incomplete')",
       "if checked.get('reason')",
@@ -1203,9 +1276,9 @@
       "if value.get('unlabelled_open', bool(value['open']))"
     ],
     "card_lines": [
-      "['- **Checked:** nothing this turn. ' + checked['reason'] + (' Check identities are incomplete; omitted findings remain unresolved.' if value.get('identities_incomplete') else '')]",
-      "['- **Checked:** ' + ('nothing this turn. ' if checked.get('unchecked') else 'not recorded. ') + checked['reason'], '- **Caught:** not recorded.', '- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.', '- **Not checked:** no event counts available; the standing list below.', '- **Needs you:** merging. ' + note]",
-      "[f\"- **Checked:** {named or 'no test run recorded'}, on patch {code(checked['artifact'][:12])} against base {code(checked['base'][:12])}.{model}\", f\"- **Caught:** {count(caught['reproduced'])} reproduced findings (tests failed on the patch); {count(caught['integrity'])} signs of weakened tests; {count(caught['unconfirmed'])} unconfirmed.\", f\"- **Repaired:** {repaired}. Open: {count(value['open'])}. Left by the agent: {count(value['left_by_agent'])}.\" + (' Check identities are incomplete; open counts are lower bounds and omitted findings remain unresolved.' if value.get('identities_incomplete') else '') + (f\" Its reason: {code(value['agent_reason'])}.\" if value['agent_reason'] else '') + (' ' + ' '.join((f\"Person label by {code(label['by'])}: {code(label['note'])} (event {code(label['event_id'])}).\" for label in value.get('labels') or [])) if value.get('labels') else '') + (' Not labelled by you.' if value.get('unlabelled_open', bool(value['open'])) else ''), f\"- **Not checked:** {count(missing['not_established'])} requirements not established; {count(missing['skipped'])} runs skipped; the standing list below.\", f\"- **Needs you:** merging; {count(needs['questions'])} questions; {count(needs['unknowns'])} unknowns. Record events: {cited}.\"]"
+      "['- **Checked:** nothing this turn. ' + checked['reason'] + environment + (' Check identities are incomplete; omitted findings remain unresolved.' if value.get('identities_incomplete') else '')]",
+      "['- **Checked:** ' + ('nothing this turn. ' if checked.get('unchecked') else 'not recorded. ') + checked['reason'], '- **Caught:** not recorded.', '- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.', '- **Not checked:** no event counts available; the standing list below.', '- **Needs you:** merging. ' + note + environment]",
+      "[f\"- **Checked:** {named or 'no test run recorded'}, on patch {code(checked['artifact'][:12])} against base {code(checked['base'][:12])}.{model}\", f\"- **Caught:** {count(caught['reproduced'])} reproduced findings (tests failed on the patch); {count(caught['integrity'])} signs of weakened tests; {count(caught['unconfirmed'])} unconfirmed.\", f\"- **Repaired:** {repaired}. Open: {count(value['open'])}. Left by the agent: {count(value['left_by_agent'])}.\" + (' Check identities are incomplete; open counts are lower bounds and omitted findings remain unresolved.' if value.get('identities_incomplete') else '') + (f\" Its reason: {code(value['agent_reason'])}.\" if value['agent_reason'] else '') + (' ' + ' '.join((f\"Person label by {code(label['by'])}: {code(label['note'])} (event {code(label['event_id'])}).\" for label in value.get('labels') or [])) if value.get('labels') else '') + (' Not labelled by you.' if value.get('unlabelled_open', bool(value['open'])) else ''), f\"- **Not checked:** {count(missing['not_established'])} requirements not established; {count(missing['skipped'])} runs skipped; the standing list below.\", f\"- **Needs you:** merging; {count(needs['questions'])} questions; {count(needs['unknowns'])} unknowns. Record events: {cited}.\" + environment]"
     ],
     "card_lines.count": [
       "'not recorded' if number is None else str(number)"
@@ -1231,9 +1304,6 @@
       "[project(item) for item in value]",
       "value"
     ],
-    "probe_report/branches": [
-      "if not held"
-    ],
     "probe_report.display/branches": [
       "if isinstance(value, GitName)",
       "if isinstance(value, dict)",
@@ -1245,38 +1315,12 @@
       "[display(item) for item in value]",
       "value"
     ],
+    "probe_report/branches": [
+      "if not held"
+    ],
     "probe_report": [
       "''",
       "'\\n'.join(lines)"
-    ],
-    "_code_text": [
-      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
-    ],
-    "_code_text/branches": [
-      "if isinstance(value, str)",
-      "if ch.isprintable()",
-      "if limit is not None and len(text) > limit"
-    ],
-    "_investigated.model_text": [
-      "_investigator_text(value)"
-    ],
-    "_investigator_text": [
-      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
-    ],
-    "_investigator_text/branches": [
-      "if record"
-    ],
-    "_pytest_argument": [
-      "value",
-      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
-      "shlex.quote(value)"
-    ],
-    "_pytest_argument/branches": [
-      "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",
-      "if os.name == 'nt'"
-    ],
-    "_timeout_lines": [
-      "['- Timeout disclosure: ' + code(notice, 300) + '.' for notice in record.get('timeout_not_enforced', [])]"
     ]
   },
   "src/g6/mcp/review_reply.py": {
@@ -1290,6 +1334,12 @@
       "except component_process.ExecutionInterrupted",
       "if exc.stopped",
       "except component_process.ContainmentFailure"
+    ],
+    "_saved_bytes/branches": [
+      "if isinstance(assessment, dict) and 'explanations' in assessment"
+    ],
+    "_saved_bytes": [
+      "json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode('utf-8')"
     ],
     "save/branches": [
       "except (OSError, ValueError, TypeError)"
@@ -1333,14 +1383,19 @@
       "if not isinstance(assessment, dict)",
       "if one.get('check')",
       "if 'card' in assessment",
+      "if 'mode_route' in assessment",
       "if references",
       "if 'card' in reply",
       "if saved",
       "if probes is not None",
-      "if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET"
+      "if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET",
+      "if assessment.get('explanations')",
+      "if len(json.dumps(candidate, ensure_ascii=False)) - kept <= BUDGET",
+      "if len(json.dumps(shown, ensure_ascii=False)) - kept > BUDGET"
     ],
     "compact": [
       "reply",
+      "candidate",
       "shown"
     ],
     "compact.short": [
@@ -1360,7 +1415,7 @@
       "cloud.bind_output(compact(reply, job_id, saved), refs)"
     ]
   },
-  "src/g6/mcp/behaviour.py": {
+  "src/g6/mcp/review_standard.py": {
     "bound/branches": [
       "if identity is None or not isinstance(reply, dict) or (not isinstance(reply.get('assessment'), dict))"
     ],
@@ -1390,7 +1445,7 @@
     "_metaharness_tools.g6_review_patch": [
       "public_instructions(blocked_reply(f'{_DENIED} patch_review.review runs repository code; the host must allow it'))",
       "blocked_reply(str(exc))",
-      "jobs.start(lambda: behaviour.reviewed(review, repo, task, requirements=requirements or [], tests=tests or [], claim=claim, sources=sources, base=base, expected_artifact_digest=expected_artifact_digest, timeout_s=timeout_s, intent=intent, proposed_checks=proposed_checks, template_instances=template_instances, search=search, import_roots=import_roots or []), compact=workflow.finishing(finish, repo, task, intent))"
+      "jobs.start(lambda: behaviour.reviewed(review, repo, task, requirements=requirements, tests=tests or [], claim=claim, sources=sources, base=base, expected_artifact_digest=expected_artifact_digest, timeout_s=timeout_s, intent=intent, proposed_checks=proposed_checks, template_instances=template_instances, search=search, import_roots=import_roots or []), compact=workflow.finishing(finish, repo, task, intent))"
     ]
   },
   "src/g6/mcp/learning_history.py": {

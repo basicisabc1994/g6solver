@@ -36,6 +36,12 @@ OWN_CALLS = {
     # The held roots and path, checked before the one import.
     '_import_roots', 'data.get', 'one.split', 'path.split', 'spec[1].replace', 'path.endswith', 'ValueError',
     'module.replace', 'next', 'os.path.isfile',
+    # Templates-for-methods lane (0.5.0): a method's binding, reached from load only for a method spec (a confirmed
+    # question names a module function, so none of these runs for it). The class and its member are read from their
+    # own namespaces; for an ordinary method the binder builds the receiver ('cls') from JSON inside the loop, before
+    # each call, and a receiver that cannot be built refuses the whole observation.
+    'bind_member', 'spec[2].split', 'vars', 'vars(module).get', 'vars(cls).get', 'plain.__get__', 'copy.deepcopy',
+    'cls',
 }
 #: The canonical scenario program derives its request from the scenario it holds, instead of reading it from argv.
 SCENARIO_CALLS = {"scenario['outcomes'].values"}

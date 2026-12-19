@@ -24,6 +24,9 @@ __g6_refusals__ = {
     "G6_E_RESEARCH_HOST_REQUIRED": "person",
     "G6_E_RESEARCH_STOPPED": "person",
     "G6_E_ISOLATION_UNAVAILABLE": "person",
+    # The program-graph executor (graph.py): a split it does not run, and booked model calls that differ from sends.
+    "G6_E_GRAPH_SPLIT": "input",
+    "G6_E_GRAPH_METER": "person",
     "G6_E_SYNTH_BINDINGS": "input",
     "G6_E_SYNTH_CALL_LIMIT": "none",
     "G6_E_SYNTH_CASE_LITERAL": "input",

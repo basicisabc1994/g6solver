@@ -102,6 +102,8 @@ def test_every_framework_ticket_producer_uses_the_native_protocol_id():
     # The lower request_context retains their protocol type and value.
     # Three producers: the call's own reply, the withheld reply, and (wire-repair repair 1, F6) G6's envelope for a call
     # refused for an undeclared argument, so even that refusal is a consent-checked, ticketed reply.
-    assert producers == {'mcp/cloud_consent.py': ['ctx.request_context.request_id'] * 3}
+    # The wire guard also tickets its two fresh host refusals before consent runs.
+    assert producers == {'mcp/cloud_consent.py': ['ctx.request_context.request_id'] * 3,
+                         'mcp/wire.py': ['context.fastmcp_context.request_context.request_id'] * 2}
     assert ticket_producers('from g6.mcp.consent_transport import prepare as ticket\n'
                             'def producer():\n    ticket(session, ctx.request_id, result, refs)\n') == ['ctx.request_id']

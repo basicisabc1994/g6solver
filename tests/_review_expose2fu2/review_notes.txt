@@ -1,0 +1,259 @@
+Adversarial review 2: claude/050-expose-inert-fu2
+Range 05815dc1..d0e2ae68; comparison 742c52f4; date 2026-12-09.
+
+1. VERDICT
+
+Defect detected: six must-close findings under the supplied owner direction
+and repair-2 requirements. Twenty-one failing cases reproduce them on the
+archived d0e2ae685bf8afc0bb47c072186221fb2d5b7741. Eleven new controls pass.
+The earlier revision 742c52f42acfd690596cdb6ad029af76f1aae701 has 25 failures
+and 7 passes in this same suite. Several passing head controls exercise the
+earlier known token/freshness failures; those are not new findings.
+
+Read every range commit message, the repair-2 diff, library.py, server.py,
+the repair-2 tests and review 1's tests/findings. Intent: existing MCP tools
+must expose current evidence or honest refusals, keep durable/live state
+consistent, retain path-specific lineage, and avoid promotion of loaded
+evidence. No new MCP tool is needed. The checks below bind these requirements
+to temp-file loss, recovery faults, startup damage, healed evidence, loaded
+promotion and refusal formatting respectively.
+
+Reproduce:
+  python tests/_review_expose2fu2/run_snapshot.py d0e2ae68
+  python tests/_review_expose2fu2/run_snapshot.py 742c52f4
+  python tests/_review_expose2fu2/run_snapshot.py d0e2ae68 --repair-checks
+  python tests/_review_expose2fu2/run_prior_reviews.py d0e2ae68
+
+The runner git-archives the full named revision's src, tests and pyproject
+(plus documentation/catalog resources required by regressions), copies this
+review's Python tests into it and imports production from that archive.
+All test homes, missing host-program paths and temp paths are worktree-local.
+Run one invocation per revision at a time, since its snapshot/log names are
+revision-specific. Installed Python dependencies are shared, not archived.
+
+Final new-suite logs:
+  result_d0e2ae68.txt: 21 failed, 11 passed, 21.72 seconds.
+  result_742c52f4.txt: 25 failed, 7 passed, 21.11 seconds.
+
+2. FINDINGS
+
+Every test node in this section has prefix:
+  tests/_review_expose2fu2/test_fu2r2.py::
+Every production location refers to d0e2ae68.
+
+FU2R2-1. A failed rename publishes a generation the disk never stored.
+MUST-CLOSE: P2a and requested (b), failed durability must not publish.
+
+Node: test_missing_temp_before_rename_cannot_publish_unsaved_candidate
+Failure: test_fu2r2.py:199, live library != durable library.
+Cause: library.py:475-481 equates a missing temp file with a successful
+rename, even when os.replace at :470 failed. server.py:424-425 and :436-439
+use that false token change to publish the candidate.
+742c52f4: PASSES. This is a repair-2 regression.
+
+At the actual pre-rename line, a separate real Python process unlinks the
+closed temporary JSON. os.replace is not mocked; the real OS raises
+FileNotFoundError. The real MCP tighten reply is correctly blocked, but the
+file bytes remain unchanged at generation 1 while live contains child 002
+and claims saved token 2. No disk CAS succeeded. This is an isolated temp-file
+cleanup/loss race, not a claim that an ordinary cooperating writer deletes
+another writer's UUID temp file. It directly tests the requested I/O-fault
+invariant that recovery cannot invent a durable publication.
+
+FU2R2-2. A second finite recovery fault still leaves a successful CAS split.
+MUST-CLOSE: P2a and requested (b), including a second fault in recovery.
+
+Nodes:
+  test_second_fault_in_facade_recovery_still_finishes_publication[RuntimeError]
+  test_second_fault_in_facade_recovery_still_finishes_publication[KeyboardInterrupt]
+  test_second_fault_in_facade_recovery_still_finishes_publication[SystemExit]
+  test_second_fault_in_durable_receipt_still_finishes_publication[RuntimeError]
+  test_second_fault_in_durable_receipt_still_finishes_publication[KeyboardInterrupt]
+  test_second_fault_in_durable_receipt_still_finishes_publication[SystemExit]
+Failures: test_fu2r2.py:105 (facade), :143 (durable receipt).
+Cause: server.py:431 and :439 are the two live assignments; a failure of the
+second has no further publication recovery. library.py:476 and :481 are the
+two receipt updates; failure of both leaves the successful rename unrecorded,
+so server.py:424/:436 select the old publication. server.py:525-529 now only
+formats a refusal and does not reconcile the publication.
+742c52f4: facade cases ALL FAIL; receipt RuntimeError/SystemExit FAIL and
+receipt KeyboardInterrupt PASSES. Baseline has only the first receipt update;
+its KeyboardInterrupt failure path subsequently heals. The exact second
+receipt-recovery statement is repair-2-only. The test asserts the appropriate
+number of injections on each revision, then checks the same state invariant.
+
+The real CAS completes and disk has parent+child at generation 2. Exactly two
+finite setter faults (normal swap and recovery swap) or dictionary faults
+(receipt assignment and its update recovery) fire on head. Afterwards the
+live facade contains only the parent, with the old counters/successor. The
+RuntimeError/KeyboardInterrupt MCP replies have complete blocked envelopes.
+SystemExit escapes as intended for shutdown, but the publication invariant
+still fails before that escape. No unlimited-interrupt promise is inferred.
+
+FU2R2-3. Damaged configured state aborts startup before MCP recovery access.
+MUST-CLOSE under requested (a)/(e) and the owner accessibility direction.
+
+Nodes:
+  test_damaged_startup_reaches_transport_with_complete_refusal[partial-json]
+  test_damaged_startup_reaches_transport_with_complete_refusal[missing-library]
+  test_damaged_startup_reaches_transport_with_complete_refusal[bad-generation]
+Failure: test_fu2r2.py:74, transport_reached=False and an escaped startup
+JSONDecodeError, KeyError('library') or ValueError respectively.
+Cause: server.py:240 constructs _Operation, which calls refresh_from_disk
+at :327; library.py:224 decodes, :227 validates generation, :233 restores
+the data. _autoload catches only SupersededEvidenceError at server.py:241;
+main at :1073 consequently never enters mcp.run.
+742c52f4: ALL FAIL with the same damage-specific exceptions.
+
+The state directory is valid and allowed. The test corrupts only the isolated
+configured file, resets to a fresh server library, then calls the actual main.
+Only mcp.run is replaced, with a function that would dispatch real MCP
+leaderboard and check a complete refusal. That function is never reached.
+The damaged bytes are unchanged. This finding requests fail-closed MCP
+recovery/refusal access, not acceptance of malformed evidence or deletion of
+the state. The narrow successful-superseded-startup case is repaired.
+
+FU2R2-4. The startup warning does not accompany healed evidence over MCP.
+MUST-CLOSE: P1 plus the explicit every-reply-envelope requirement in (a)/(e).
+
+Nodes:
+  test_startup_healed_evidence_carries_warning_in_each_reply[leaderboard]
+  test_startup_healed_evidence_carries_warning_in_each_reply[describe_domain]
+  test_startup_healed_evidence_carries_warning_in_each_reply[find_counterexamples]
+  test_startup_healed_evidence_carries_warning_in_each_reply[advise_pruning]
+Failure: test_fu2r2.py:43, warning_card.code is absent, not
+G6_E_ABSTRACTION_NOT_TIGHTENED. completion_state/request_id/run_id are absent
+too; generation_used is present.
+Cause: server.py:244-246 only logs the warning; _read_reply at :278 builds
+and serializes the raw tool payload without an envelope/healed-state warning.
+742c52f4: ALL FAIL EARLIER at test_fu2r2.py:36, because its startup aborts
+with the previously reported SupersededEvidenceError. That earlier revision
+cannot reach this warning assertion through startup.
+
+The test creates a real two-link supersession chain (001 -> 002 -> 003),
+saves it and restarts through main. Both links and all three loaded-unverified
+ids are retained, and the file is unchanged. Each tool is called twice through
+mcp.call_tool. All eight replies are captured before checking the warning;
+the process log has the expected stable warning but the reply payloads do not.
+No claim that loaded pruning was enabled or a reply said verified is made.
+
+FU2R2-5. MCP advertises a kind as promotable using only loaded evidence.
+MUST-CLOSE: P1's explicit loaded-evidence-never-promoted rule.
+
+Nodes:
+  test_startup_loaded_entries_cannot_promote_combinator_kind[startup]
+  test_startup_loaded_entries_cannot_promote_combinator_kind[load_state]
+Failure: test_fu2r2.py:238, promotable_kinds=['quotient'] rather than [].
+Cause: library.py:410 counts every checked entry without consulting
+loaded_unverified; server.py:745 exposes that result as promotable_kinds.
+742c52f4: load_state FAILS AT THE SAME ASSERTION; startup FAILS EARLIER at
+test_fu2r2.py:226 with its existing startup exception.
+
+Two real MCP evaluations establish checked entries on distinct domains, then
+the file is restored through startup or the existing MCP load_state tool.
+Every entry is asserted to be in loaded_unverified. MCP leaderboard still
+advertises promotion. This refers specifically to the exposed combinator
+promotion field; it does not allege the adapter returned G6 verified or that
+the loaded-entry pruning guard was defeated.
+
+FU2R2-6. Ordinary corrupted-state failures return bare MCP error dictionaries.
+MUST-CLOSE: requested (e), stable complete refusal envelopes at failure points.
+
+Nodes:
+  test_corrupt_running_state_failure_has_complete_mcp_envelope[leaderboard]
+  test_corrupt_running_state_failure_has_complete_mcp_envelope[describe_domain]
+  test_corrupt_running_state_failure_has_complete_mcp_envelope[revalidate]
+  test_corrupt_running_state_failure_has_complete_mcp_envelope[record_evaluation]
+  test_corrupt_running_state_failure_has_complete_mcp_envelope[save_state]
+Failure: test_fu2r2.py:163, completion_state absent instead of blocked-escalated.
+Cause: server.py:478 formats _err as only {'error': ...}; _guarded_reply at
+:542 serializes that successfully, so it never selects the complete fallback.
+742c52f4: ALL FIVE FAIL with the same bare error payload.
+
+A truncated configured state is discovered by real MCP calls in a running
+server. The replies contain only the human exception string, without evidence,
+completion_state, warning_card, request_id, run_id or any stable G6_E_* code.
+The equally damaged tighten_abstraction case PASSES as a positive control:
+its broad failure boundary returns the complete blocked envelope. These are
+ordinary JSONDecodeErrors, not the excluded work-phase interrupt limitation.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Valid superseded startup reaches transport; the two-link successor chain
+is intact. A real child-process publication between startup decoding and the
+transport read also heals to the newer child (new control PASSES). Damage
+still aborts startup (FU2R2-3); the stable warning stays in logs instead of
+MCP replies (FU2R2-4), and loaded evidence contributes to promotion (FU2R2-5).
+
+(b) The repair's 30 single post-CAS fault cases pass, including its selected
+RuntimeError, KeyboardInterrupt and SystemExit boundaries. A second finite
+fault inside recovery splits disk/live (FU2R2-2). The actual failed rename
+with a missing temporary file publishes unsaved state (FU2R2-1). Three new
+real losing-CAS contender controls pass: the loser never publishes its
+tightened candidate even when unwinding raises one of those exceptions.
+
+(c) New controls pass for three successive heals with three saved paths,
+two racing readers/healers on one facade, and two durable supersessions
+during serialization. The last exhausts exactly two builds, returns a
+complete blocked/superseded reply with no leaderboard, and retains the
+backup token. The repair's all-other-path-tokens control also passes.
+No new token-lineage failure from ordinary successful healing was reproduced.
+
+(d) The repair's four real-process freshness cases pass, covering publication
+after serialization and a contender at the protected final decision. Three
+new process-lock contention cases return complete stable blocked refusals
+in under five seconds, without advancing disk. The durable lock protects the
+tested return decision. This is not a claim of current-at-wire-delivery
+linearizability after releasing that lock, nor an exhaustive bytecode proof.
+
+(e) Finite tightening failure/recovery replies remain blocked with empty
+entry/module evidence, stable NOT_TIGHTENED code and nonempty request/run ids.
+No tested blocked reply claims verified. Ordinary other-tool failures lose
+the envelope (FU2R2-6), healed read replies have no warning envelope
+(FU2R2-4), and damaged startup cannot reply (FU2R2-3). Generation metadata is
+present on the successful read controls, but absent along with the rest of
+the envelope on bare-error failures.
+
+4. UNREPRODUCED SUSPICIONS
+
+Equal-generation replacement/rollback (ABA), hard-link/lock-path aliases,
+semantically inconsistent saved counters/lineage, persistent filesystem I/O
+failure rather than finite faults, hard process death/power-loss durability,
+and a writer after lock release but before transport delivery remain
+unestablished. These are not findings. The explicit direct-host and L1/L2
+exclusions were not promoted to findings.
+
+5. TESTS THE SANDBOX STOPPED / REGRESSION EVIDENCE
+
+None of the 32 new reviewer cases was stopped. All ran on both revisions.
+The repair regression
+  tests/core/test_expose_inert_fu2_repair2.py::
+  test_saved_superseded_startup_serves_successor_with_warning
+was stopped by PermissionError [WinError 5] in _winapi.CreateFile while the
+MCP client's asyncio subprocess transport created its Windows named pipe.
+It did not reach a stdio server result; this is not a production finding.
+The unchanged test is retained in the named snapshot. No permission change
+or workaround to the sandbox was attempted. In-process mcp.call_tool
+dispatch, normal subprocess pipes and the filesystem/process controls work.
+result_d0e2ae68_repair.txt: 49 passed, 1 sandbox-blocked failure, 69.14 seconds.
+This selection also runs test_expose_inert_fu_repair2.py first so pytest
+importlib can establish the tests.core package needed by repair 2's imports.
+The initial isolated repair-2 collection failed that package import; this
+was a harness collection issue, resolved before the completed regression run.
+
+All eight prior review suites were run with their own run_snapshot.py
+scripts. To respect this review's write boundary, run_prior_reviews.py copies
+each runner/fixtures beneath prior_runs/<original-name>/ and changes only its
+ROOT binding back to this repository. The test files are unchanged. Their
+raw runner_output.txt and result logs are retained. Aggregate: 246 passed,
+4 installed-FastMCP-compatibility skips and 8 earlier/out-of-scope failures.
+Review 1's entire 15-case suite passes. No earlier-review failure is counted
+as a finding here. See prior_results.txt for individual suite summaries.
+
+No production changes, commits, network requests, model calls, host
+codex/claude programs or subagents were used. The installed skill files were
+read using the task's skills exception. Final artifacts are only under
+tests/_review_expose2fu2/ and tracked git status/diff remain unchanged.
+Process deviation: apply_patch initially placed one new helper at the
+worktree root; it was immediately moved to this directory, leaving no root
+artifact and changing no pre-existing file outside the allowed directory.

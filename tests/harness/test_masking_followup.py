@@ -5,6 +5,8 @@ A link's path is read where G6 decides where it is (check_then_act_race); a name
 decoder, and named by its bytes where they are not UTF-8 (boundary_case); and the copy of the base the reviewer is shown is
 the base this read read and the patch is known by (check_then_act_race). Git runs only on scratch repositories, reviewers
 are recorded, and no test of a reviewer's ever runs."""
+
+from tests.host_guard import host_models, restore_host_guard
 import ast
 import errno
 import hashlib
@@ -429,6 +431,7 @@ def test_a_name_that_is_not_utf8_is_text_in_the_patch_and_the_copy_and_two_such_
             copy = loop._shown(change, read)
         finally:
             monkeypatch.undo()
+            restore_host_guard(monkeypatch)
             if case == "unread":
                 _unlink_folder(where / "linked")
         for text in (read.text, copy.text, copy.masked):
@@ -438,6 +441,8 @@ def test_a_name_that_is_not_utf8_is_text_in_the_patch_and_the_copy_and_two_such_
         texts.append(read.text)
         copies.append(copy.masked)
     assert texts[0] != texts[1] and copies[0] != copies[1]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_round_on_a_name_that_is_not_utf8_keeps_its_patch_and_a_read_after_a_restart_names_the_same_patch(tmp_path):
@@ -496,12 +501,15 @@ def test_a_base_changed_during_the_read_is_named_by_the_patch_so_the_patch_reads
     monkeypatch.setattr(repo_tests, "blob_bytes", swapped_first)
     read = repo_tests.diff_read(change)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     name, original = next(iter(held.items()))
     copy = loop._shown(change, read)
     assert "-value = 0\n" in read.text and "-value = 8\n" in copy.masked        # git's diff, then G6's read of the blob
     assert hashlib.sha256(b"value = 8\n").hexdigest() in read.text              # which the patch is known by
     (repo / ".git" / "objects" / name[:2] / name[2:]).write_bytes(original)
     assert repo_tests.diff_read(change).text != read.text
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_base_git_will_not_give_is_named_by_the_patch_and_refuses_the_copy(tmp_path, monkeypatch):

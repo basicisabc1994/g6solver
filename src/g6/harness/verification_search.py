@@ -107,10 +107,11 @@ import os
 import re
 import shlex
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -118,7 +119,7 @@ from g6.core import component_process
 from g6.core.ledger import digest
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.git_name import shown
-from g6.harness import verification_controller
+from g6.harness import discriminate, verification_controller
 from g6.harness.patch_review import (
     NORMATIVE,
     NOT_ESTABLISHED,
@@ -174,9 +175,19 @@ def _same(text: str) -> str:
     return " ".join(text.split()).rstrip(". ").casefold()
 
 
-def requirements_from_intent(intent: IntentContract, requirements: list[Requirement]) -> IntentMapping:
+#: What ``requirements_from_intent``'s Python-only ``provenance`` map may give an item. Never ``person_confirmed``:
+#: only a person's own answer, through the question store, is that.
+ITEM_PROVENANCE = frozenset({"stated", "repository_stated", "inferred", "model_hypothesis"})
+
+
+def requirements_from_intent(intent: IntentContract, requirements: list[Requirement],
+                             provenance: dict[str, str] | None = None) -> IntentMapping:
     """The review's requirements with ``intent``'s items mapped in (the module's rules); a ``ValueError`` when an item
-    cannot be a requirement (empty, or too long)."""
+    cannot be a requirement (empty, or too long). ``provenance`` (Python callers only, no tool argument reaches it):
+    an item's id (``intent.<field>.<index>``) to where its text came from, one of ``ITEM_PROVENANCE``; an item it does
+    not name is ``stated``, as every item is with no map."""
+    if provenance is not None and not set(provenance.values()) <= ITEM_PROVENANCE:
+        raise ValueError("an intent item's provenance is one of: " + ", ".join(sorted(ITEM_PROVENANCE)))
     found = list(requirements)
     seen: dict[str, int] = {}
     for index, req in enumerate(found):
@@ -192,7 +203,8 @@ def requirements_from_intent(intent: IntentContract, requirements: list[Requirem
                 found[seen[key]] = earlier.model_copy(update={"merged_from": [*earlier.merged_from, ident]})
                 continue
             try:
-                found.append(Requirement(id=ident, text=text, kind=kind))
+                found.append(Requirement(id=ident, text=text, kind=kind, **(
+                    {"provenance": provenance[ident]} if provenance is not None and ident in provenance else {})))
             except ValidationError as exc:
                 raise ValueError(f"{ident}: {exc.errors()[0]['msg']}") from exc
             seen[key] = len(found) - 1
@@ -283,11 +295,38 @@ _clock = time.monotonic
 RESERVED_SUFFIX = ".symbolic"
 
 
-def reserved_id(ident: object) -> bool:
-    return isinstance(ident, str) and ident.lower().endswith(RESERVED_SUFFIX)
+#: The namespace G6's own proposer names its checks and instances in. A caller's id in it, in any case or Unicode
+#: compatibility form, is refused by every validator before any repository access (lead ruling R1, 2026-12-06).
+PROPOSER_PREFIX = "g6p-"
 
 
-RESERVED_ID = f"ids ending in {RESERVED_SUFFIX} are G6's own, for the re-runs of what Z3 finds"
+def proposer_id(ident: object) -> bool:
+    """Whether ``ident`` is in the namespace G6's own proposer names its checks in, after NFKC normalization and case
+    folding (lead ruling R1), without calling a str subclass's own methods (``str.__str__`` copies the stored text; no
+    display hook runs)."""
+    if not isinstance(ident, str):
+        return False
+    return unicodedata.normalize("NFKC", str.__str__(ident)).casefold().startswith(PROPOSER_PREFIX)
+
+
+def reserved_id(ident: object, *, _proposer: bool = False) -> bool:
+    """Whether ``ident`` is G6's own: it ends in ``RESERVED_SUFFIX``, or it is in the proposer's namespace and
+    ``_proposer`` (set only by G6's own proposer after it assigns its own ids, never from a request) is not set."""
+    if not isinstance(ident, str):
+        return False
+    return ident.lower().endswith(RESERVED_SUFFIX) or (not _proposer and proposer_id(ident))
+
+
+RESERVED_ID = (f"ids ending in {RESERVED_SUFFIX} or beginning with {PROPOSER_PREFIX} are G6's own, for the re-runs "
+               "of what Z3 finds and the checks G6's proposer adds")
+#: The refusal of a caller's id in the proposer's namespace: the id would read as G6's own check.
+PROPOSER_ID = (f"proposed check ids must be unique: ids beginning with {PROPOSER_PREFIX}, in any case, are G6's own, "
+               "for the checks G6's proposer adds")
+
+
+def reserved_message(ident: object) -> str:
+    """Why ``reserved_id`` refused ``ident``: the proposer's namespace, or else the reserved suffix."""
+    return PROPOSER_ID if proposer_id(ident) else RESERVED_ID
 
 
 class ProposedCheck(BaseModel):
@@ -299,6 +338,8 @@ class ProposedCheck(BaseModel):
     file: str = Field(min_length=1, max_length=300)
     source: str = Field(min_length=1)
     test: str = Field(default="", max_length=300)
+    # Predictions are request-local advice, never a new persisted check-record field.
+    explanations: Any = Field(default=None, exclude=True)
     #: The template instance a compiled check came from (``Origin.instance``), set only by G6's own code and never
     #: read from a request, so learning keeps it with the check it retains.
     _instance: dict | None = PrivateAttr(default=None)
@@ -336,9 +377,10 @@ def _source_problem(source: str) -> str:
             if size > MAX_SOURCE_BYTES else "")
 
 
-def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
+def proposed_checks(value, requirement_ids, *, _proposer: bool = False) -> list[ProposedCheck]:
     """``value`` as the review's proposed checks, or a ``ValueError`` that names the check and what is wrong. Each
-    names a requirement of the review (``requirement_ids``: the normative ones) and declares an intent."""
+    names a requirement of the review (``requirement_ids``: the normative ones) and declares an intent.
+    ``_proposer`` is set only by G6's own proposer after it assigns its own ids, never from a request."""
     if not isinstance(value, (list, tuple)):
         raise ValueError("proposed_checks must be a list of {id, requirement_id, intent, file, source, test}")
     if len(value) > MAX_CHECKS:
@@ -352,20 +394,30 @@ def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
         if item.get("intent") not in ("preserve", "change"):
             raise ValueError(f"{where}: intent must be preserve (behaviour the patch must keep) or change (behaviour "
                              "the patch must bring); a check that declares neither is not run")
-        if reserved_id(name):
-            raise ValueError(f"{where}: {RESERVED_ID}")
+        if reserved_id(name, _proposer=_proposer):
+            raise ValueError(f"{where}: {reserved_message(name)}")
         try:
             one = ProposedCheck.model_validate(item)
         except ValidationError as exc:
             first = exc.errors()[0]
             raise ValueError(f"{where}: {'.'.join(str(p) for p in first['loc']) or 'check'}: {first['msg']}") from exc
+        # The id the check is known by is the validated one (bytes and the like are converted to text there).
+        if reserved_id(one.id, _proposer=_proposer):
+            raise ValueError(f"{where}: {reserved_message(one.id)}")
         # A proposal is always its Python text, including when a Python caller supplies a compiler-owned str subclass.
         one = one.model_copy(update={"source": str.__str__(one.source)})
         problem = _file_problem(one.file) or _source_problem(one.source) or (
+            "source is still the template's placeholder: write the test's text"
+            if discriminate.placeholder(one.source) else "") or (
             "test must name a test inside the file as pytest does: test_x, TestX::test_x or test_x[case]"
             if one.test and not _NODE.fullmatch(one.test) else "")
         if problem:
             raise ValueError(f"{where}: {problem}")
+        if one.explanations is not None:
+            try:
+                one = one.model_copy(update={"explanations": discriminate.explanations(one.explanations, one.intent)})
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from None
         if one.requirement_id not in requirement_ids:
             raise ValueError(f"{where}: requirement_id {one.requirement_id!r} names no requirement this review assesses")
         found.append(one)
@@ -454,6 +506,7 @@ class ExecutionSnapshot(dict):
         super().__init__(sparse)
         self._execution = _canonical({"version": "execution-artifact.v1", "artifact_digest": digest(sparse),
                                       "files": files})
+        self._complete = all(sparse.get(rel) == value for rel, value in files.items())
 
     @property
     def execution(self) -> dict:
@@ -462,28 +515,107 @@ class ExecutionSnapshot(dict):
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
 
+#: Why bytes are not bound: the full manifest disagrees with the reviewed snapshot, or the tree moved while it was read.
+NOT_BOUND = ("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: the files read for the execution record are not the reviewed "
+             "snapshot's ({what}), so no execution record is bound")
+
+
 def bind_execution(change: repo_tests.Change, sparse: dict[str, str], *, deadline: float) -> ExecutionSnapshot:
-    """Capture raw bytes before any review execution. Git-normalised blob bytes are never substituted for them."""
-    return ExecutionSnapshot(sparse, _copy_manifest(change, deadline=deadline))
+    """Capture raw bytes before any review execution. Git-normalised blob bytes are never substituted for them.
+
+    The full manifest is bound to the reviewed snapshot ``sparse`` only when it holds the snapshot's file set: each
+    file the snapshot read (a SHA-256) is in the manifest with that digest, each the snapshot found absent ("") is
+    absent from it, and no file the snapshot could not read ("unreadable") is bound; and the tree, read again once the
+    manifest is read, is still ``sparse``. Otherwise it raises ``OSError`` (``NOT_BOUND``) and nothing is bound (the
+    reviews of wire-diagnose, 4, and wire-diagnose-fu, 1: bytes changed, or a file removed, while the manifest was
+    read and restored before the snapshots are never taken as the reviewed artifact). The real capture also holds
+    an independent whole-tree raw-byte baseline in ``state``. Every baseline entry must agree, including tracked
+    dependencies absent from the sparse snapshot. A sparse-only capture can bind its reviewed entries, but cannot
+    authorize execution attribution for extra files without their reviewed digests (``_copy_manifest``).
+    Authority is decided from the capture and from names only, never by a later look at the file system (the review
+    of wire-diagnose-fu, 2): a reviewed file in the manifest is bound only by its digest, which nothing later excuses;
+    one absent from it is excused only when its
+    name is one the copy always leaves out (``_named_out``: a cache folder, say). No kind of entry the snapshot records
+    is skipped (the review of wire-diagnose-fu, 3): git's own state (``repo_tests._HEAD``, ``_INDEX``, ``_MARKS``) is
+    bound by the capture's own reading of it; a folder git does not look into (``repo_tests._SUBMODULE``), whose files
+    neither the manifest nor the copy holds, and any other NUL-prefixed kind, is refused."""
+    state: dict[str, str] = {}
+    files = _copy_manifest(change, deadline=deadline, state=state)
+
+    def agrees(rel: str, value: str) -> bool:
+        if rel.startswith("\0"):
+            return rel in state and state[rel] == value
+        if rel in files:
+            return bool(re.fullmatch("[0-9a-f]{64}", value)) and files[rel] == value
+        return value == "" or _named_out(rel)
+
+    reviewed = {**state, **sparse}
+    differs = sorted({rel for baseline in (state, sparse) for rel, value in baseline.items()
+                      if not agrees(rel, value)
+                      and not (value == "unreadable" and sparse.get(rel) == "" and rel not in files)})
+    if differs:
+        raise OSError(NOT_BOUND.format(what="a reviewed entry is missing, unreadable or differs: "
+                                            + ", ".join(_entry(rel) for rel in differs[:5])))
+    if repo_tests._moved(sparse, repo_tests.snapshot(change.repo)):
+        raise OSError(NOT_BOUND.format(what="the tree changed while they were read"))
+    bound = ExecutionSnapshot(sparse, files)
+    bound._complete = all(reviewed.get(rel) == value for rel, value in files.items())
+    return bound
+
+def _entry(rel: str) -> str:
+    """A reviewed snapshot's entry as text: git's own state by its name, a folder git does not look into as ``_moved``
+    names it, any other NUL-prefixed kind as such, and a file by the one rule (``shown``)."""
+    if rel.startswith(repo_tests._SUBMODULE):
+        return repo_tests.SAID["submodule_name"].format(path=repo_tests.shown_name(rel[len(repo_tests._SUBMODULE):]))
+    state = {repo_tests._HEAD: "HEAD", repo_tests._INDEX: "the index", repo_tests._MARKS: "git's marks"}
+    return state.get(rel) or ("an entry of a kind the binding does not hold" if rel.startswith("\0") else shown(rel))
+
+
+def _named_out(rel: str) -> bool:
+    """Whether the copy leaves ``rel`` out by its name alone (``repo_tests._SKIPPED``: a cache folder, an environment,
+    a secret's file), read from the path's parts and never from the file system."""
+    return any(repo_tests._SKIPPED("", [part]) for part in PurePosixPath(repo_tests._in(rel)).parts)
+
+
+def _left_out(root: Path, rel: str) -> bool:
+    """Whether the manifest's own read leaves ``rel`` out as the copy does (``repo_tests._copy_ignored``, applied to
+    each folder on its path, where git looks: ``_on_disk``): part of that one capture, never a later look."""
+    parts = PurePosixPath(repo_tests._in(rel)).parts
+    return any(part in repo_tests._copy_ignored(str(root.joinpath(*parts[:i])), [part]) for i, part in enumerate(parts))
+
 
 def _copy_manifest(change: repo_tests.Change, *, deadline: float,
-                   artefact: dict[str, str] | None = None) -> dict[str, str]:
+                   artefact: dict[str, str] | None = None, state: dict[str, str] | None = None) -> dict[str, str]:
     if artefact is not None:
-        if not isinstance(artefact, ExecutionSnapshot) or artefact.execution["artifact_digest"] != digest(artefact):
+        if (not isinstance(artefact, ExecutionSnapshot) or not artefact._complete
+                or artefact.execution["artifact_digest"] != digest(artefact)):
             raise OSError("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: no execution-artifact.v1 captured before execution")
         return artefact.execution["files"]
     root, top = change.repo, change.repo.resolve()
     stage = repo_tests._git(root, "ls-files", "--stage", "-z")
+    if state is not None:
+        # git's own state as this one capture reads it, keyed and hashed as ``repo_tests.snapshot`` records it
+        marks = repo_tests._git(root, "ls-files", "-v", "-z")
+        head = repo_tests._git(root, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1))
+        state.update({repo_tests._HEAD: hashlib.sha256(head).hexdigest(),
+                      repo_tests._INDEX: hashlib.sha256(stage).hexdigest(),
+                      repo_tests._MARKS: hashlib.sha256(marks).hexdigest()})
     if repo_tests._gitlinks(root, stage) or any(one.startswith("120000 ") for one in repo_tests._paths(stage)):
         raise OSError("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: links need a materialised-byte adapter")
     known = repo_tests._paths(repo_tests._git(root, "ls-files", "-co", "--exclude-standard", "-z"))
     generated, _ = repo_tests._generated_files(root, base=change.base_commit, deadline=deadline)
+    if state is not None:
+        # Independently read the full loadable file set before the manifest, using the same raw-byte and cap rules.
+        # A tracked name absent from this baseline is unknown, not an excused absence; sparse reviewed deletions
+        # override it in bind_execution. Neither read substitutes normalized Git blob bytes.
+        names = sorted(rel for rel in set(known) | set(generated) if not _named_out(rel))
+        repo_tests._copy_caps(len(names), 0, deadline)
+        baseline = _copy_manifest(change, deadline=deadline)
+        state.update({rel: baseline.get(rel, "unreadable") for rel in names})
     found = {}
     size = 0
     for rel in sorted(set(known) | set(generated)):
-        parts = PurePosixPath(repo_tests._in(rel)).parts     # the folders looked at, where git looks (``_on_disk``)
-        if any(part in repo_tests._copy_ignored(str(root.joinpath(*parts[:i])), [part])
-               for i, part in enumerate(parts)):
+        if _left_out(root, rel):
             continue
         # the one disk rule, as the copy reads the tree (``repository_copy``): a name the system reads as another
         # file's has no path, so the copy holds no file under it and none is recorded under it here
@@ -515,8 +647,12 @@ def _copy_differs(copy: Path, artefact: dict[str, str], placed: str) -> bool:
 
 def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *, at_base: bool,
                timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None,
-               deadline: float | None = None) -> dict:
-    """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner."""
+               deadline: float | None = None, attribution_only: bool = False) -> dict:
+    """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner.
+
+    ``attribution_only`` permits an unbound ordinary run when capture was unavailable. Once captured, a copy
+    that differs from the bound bytes is refused, independently of whether the caller supplied predictions.
+    """
     from contextlib import nullcontext
     from g6.harness import behaviour_runner
 
@@ -524,24 +660,56 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     owned = generated is not None
     overlay = {} if owned else {placed: source}
     if at_base and not owned and deadline is None:
-        return repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
-                                     require_isolation=True, receipt=True)
+        # Only an attribution run captures the base copy (privately); a note-only probe's base run is unchanged.
+        attributing = artefact is not None and attribution_only
+        captured: dict = {}
+        ran = repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
+                                    require_isolation=True, receipt=True,
+                                    **({'_execution_snapshot': captured} if attributing else {}))
+        if (attributing and captured.get(placed) == hashlib.sha256(source.encode("utf-8")).hexdigest()
+                and ran.get('source_before') == digest(captured)):
+            ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
+                                        'base_commit': change.base_commit, 'files': captured}
+        return ran
     deadline = min(time.monotonic() + timeout_s, deadline if deadline is not None else math.inf)
     if time.monotonic() >= deadline:
         return {"verdict": "not_run", "said": "no time left for this check"}
     refused = {"verdict": "not_run", "said": NOT_THE_ARTEFACT, NOT_THE_ARTEFACT_KEY: True}
     try:
         report: dict = {}
-        expected = (_copy_manifest(change, deadline=deadline, artefact=artefact)
-                    if artefact is not None and (owned or isinstance(artefact, ExecutionSnapshot)) else None)
-        if artefact is not None and repo_tests._moved(artefact, repo_tests.snapshot(change.repo)):
+        try:
+            expected = (_copy_manifest(change, deadline=deadline, artefact=artefact)
+                        if artefact is not None and (owned or isinstance(artefact, ExecutionSnapshot)) else None)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
+        except (OSError, ValueError, repo_tests.RepoRefused):
+            if not attribution_only:
+                raise
+            expected = None
+        if (not attribution_only and artefact is not None
+                and repo_tests._moved(artefact, repo_tests.snapshot(change.repo))):
             return refused
         with repo_tests.repository_copy(change.repo, deadline=deadline, before=overlay, report=report,
                                         base=change.base_commit) as copy:
-            copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
-            if artefact is not None and (repo_tests._moved(artefact, repo_tests.snapshot(change.repo))
-                                         or (not _same_copy(copied, expected, "" if owned else placed)
-                                             if expected is not None else _copy_differs(copy, artefact, placed))):
+            attributable = False
+            if attribution_only:
+                try:
+                    copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
+                    if expected is not None and not _same_copy(copied, expected, placed):
+                        return refused
+                    attributable = (expected is not None and _same_copy(copied, expected, placed)
+                                    and copied.get(placed) == hashlib.sha256(source.encode("utf-8")).hexdigest()
+                                    and not repo_tests._moved(artefact, repo_tests.snapshot(change.repo)))
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except (OSError, ValueError, repo_tests.RepoRefused):
+                    copied = {}  # Readings lose attribution; the ordinary executor and its result are unchanged.
+            else:
+                copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
+            if not attribution_only and artefact is not None and (
+                    repo_tests._moved(artefact, repo_tests.snapshot(change.repo))
+                    or (not _same_copy(copied, expected, "" if owned else placed)
+                        if expected is not None else _copy_differs(copy, artefact, placed))):
                 return refused
             revision = (repo_tests._base_revision(change, copy, deadline, keep=frozenset({placed}),
                         materialised=report.get("links_materialised")) if at_base else nullcontext())
@@ -556,12 +724,15 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
                                           python=repo_tests.interpreter(change.repo), scratch_dir=copy.parent,
                                           deadline=deadline, require_isolation=True, links=report, receipt=True,
                                           _receipt_repository=change.repo)
-            if expected is not None and ran.get("source_before") and ran["source_before"] != digest(copied):
+            if (not attribution_only and expected is not None and ran.get("source_before")
+                    and ran["source_before"] != digest(copied)):
                 return refused
-            if expected is not None and not ran.get('source_before') and ran.get('verdict') in {'passed', 'failed'}:
+            if (not attribution_only and expected is not None and not ran.get('source_before')
+                    and ran.get('verdict') in {'passed', 'failed'}):
                 return {'verdict': 'not_run', 'said': 'G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: '
                         'the run did not record its starting bytes'}
-            if expected is not None:
+            if expected is not None and (not attribution_only or
+                                        attributable and ran.get('source_before') == digest(copied)):
                 ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
                     'base_commit': change.base_commit if at_base else '', 'files': copied}
             if owned:
@@ -640,7 +811,16 @@ def reading(ran: dict, node: str) -> dict:
     ran = report.wire()
     verdict = report.verdict
     found = {"verdict": verdict, "seconds": float(ran.get("seconds") or 0.0),
-             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran}}
+             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
+             **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
+             **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {}),
+             **({"python_sources": ran["python_sources"]}
+                if ran.get("unresolved_imports") and ran.get("python_sources") is not None else {})}
+    import_reason = report.import_reason_for(node)
+    if import_reason in ("environment", "check_error"):
+        found["reason"] = import_reason
+    elif ran.get("unresolved_imports"):
+        found["reason"] = "environment"
 
     def error(why: str) -> dict:
         return {**found, "result": "error", "detail": why}
@@ -656,6 +836,8 @@ def reading(ran: dict, node: str) -> dict:
 
     if not report.valid:
         return error("the runner report is unknown")
+    if found.get("reason") == "check_error":
+        return error(_failure(ran, node) or "import capture custody unavailable or unclassifiable")
     if verdict == "timed_out":
         return error(f"it did not finish within its time limit ({ran.get('said') or 'timed out'})")
     if verdict == repo_tests.CHANGED:
@@ -699,13 +881,15 @@ def evidence_class(found: dict) -> str:
     """What one run's reading (``reading``, or one rebuilt from a receipt) is evidence of, the one rule every learning
     and reproduction consumer reads it by: ``defect`` (its check failed in a run whose verdict is failed), ``pass``
     (it passed in a run whose verdict is passed) or ``check_error``. A check whose own file was not collected
-    (``collection``), whatever the run's verdict, and any error, a probe's included, is ``check_error``: the cause can
-    be an import or a module this environment lacks, so it is never defect evidence (lead ruling, 2026-11-21). The
-    live search's classification (``classify``) is not this rule."""
+    (``collection``), and any error, a probe's included, is ``check_error`` unless the other tree's successful owned
+    load confirms a deleted repository dependency (lead ruling, 2026-12-09). Unresolved imports alone supply no
+    defect evidence. The live search's classification (``classify``) is not this rule."""
     result, verdict = found.get("result"), found.get("verdict")
     if result == "passed" and verdict == repo_tests.PASSED:
         return PASS
-    if result == "failed" and verdict == repo_tests.FAILED and found.get("collection") is not True:
+    if result == "failed" and (found.get("repository_dependency_change") or
+                              verdict == repo_tests.FAILED and found.get("collection") is not True
+                              and not found.get("unresolved_imports")):
         return DEFECT
     return CHECK_ERROR
 
@@ -761,8 +945,21 @@ def _stable(verdict: dict, first: dict, again: dict | None) -> dict:
 def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
     """One check's result from its two runs (``reading``) and its intent (plan rule 3): ``{result, detail}``, with a
     ``note`` or the probe's ``differences`` where they apply."""
+    # An absent dependency is attributable to the change only when the other tree actually
+    # loaded that exact module from its own code. A path in the patch alone supplies no authority.
+    if at_base is not None:
+        on_patch, at_base = (_owned_dependency_change(on_patch, at_base),
+                             _owned_dependency_change(at_base, on_patch))
+    for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+        if found is not None and found.get("reason") in ("environment", "check_error"):
+            return {"result": CHECK_ERROR, "reason": found["reason"], "detail": f"{where}: {found['detail']}"}
     if on_patch["result"] == "error":
         return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
+    if intent == "preserve":
+        for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+            if found is not None and found.get("collection") and not _to_a_result(found):
+                return {"result": CHECK_ERROR, "detail": f"{where}: it could not be collected for a reason G6 cannot "
+                        f"place in the repository's own code: {found['detail']}"}
     if intent == "change" and on_patch["result"] == "failed":
         # review 1: what the change must bring fails on the patch, whatever the base gives (a new function cannot
         # even be imported there); the base result is detail only
@@ -800,6 +997,85 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
             "note": "it fails at the base commit, so it does not describe behaviour the base commit had"}
 
 
+def _owned_dependency_change(missing: dict, other: dict) -> dict:
+    names = missing.get("unresolved_imports", [])
+    if (missing.get("result") != "failed"
+            or missing.get("verdict") not in ("collection_error", repo_tests.FAILED) or not names):
+        return missing
+    loaded = other.get("loaded_inside", {})
+    owned = []
+    for name in names:
+        relative = loaded.get(name)
+        if not relative:
+            # Frozen IMPORT_FROM can name either a submodule or an export from
+            # a deleted initializer. The surviving namespace has no origin;
+            # only this pair's own deletion can attribute the latter case.
+            # Search supplies an exact delta; report pairs use the owned
+            # counterpart load, vetoed by their source inventory when supplied.
+            parent, _, _ = name.rpartition(".")
+            initializer = loaded.get(parent)
+            changed = missing.get("absent_changed_paths")
+            if (isinstance(initializer, str) and initializer.endswith("/__init__.py")
+                    and (changed is None or initializer in changed)):
+                name, relative = parent, initializer
+        if not isinstance(relative, str) or not relative:
+            owned.append(False)
+            continue
+        path = PurePosixPath(relative.replace("\\", "/"))
+        parts = tuple(part.casefold() for part in path.parts)
+        if (path.is_absolute() or ":" in relative or ".." in parts or not parts
+                or repo_tests._THEIRS.intersection(parts) or parts[0] in repo_tests._ENVIRONMENTS):
+            owned.append(False)
+            continue
+        # The loaded path must be a candidate for this complete dotted name on
+        # the run's repository import path. A different import path is not a deletion.
+        module = PurePosixPath(*name.split("."))
+        roots = missing.get("import_path", ["."])
+        candidates = {str(PurePosixPath(root) / candidate) for root in roots
+                      for candidate in (str(module) + ".py", str(module / "__init__.py"))}
+        identity = os.path.normcase(str(path))
+        if identity not in {os.path.normcase(candidate) for candidate in candidates}:
+            return {**missing, "result": "error", "reason": "check_error"}
+        # Production search has the parent's exact diff, including rename sources.
+        # Standalone report pairs also check their pre-run source inventories.
+        changed = missing.get("absent_changed_paths")
+        sources = missing.get("python_sources")
+        if (changed is not None and identity not in {os.path.normcase(p) for p in changed}
+                or sources is not None and relative in sources):
+            return {**missing, "result": "error", "reason": "check_error"}
+        owned.append(True)
+    if not all(owned):
+        if any(owned):
+            return {**missing, "result": "error", "reason": "check_error"}
+        return missing
+    if other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED:
+        return missing
+    return {**{key: value for key, value in missing.items() if key != "reason"},
+            "result": "failed", "repository_dependency_change": True}
+
+
+def _import_path_delta(change: repo_tests.Change) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parent-computed removed/added paths among the diff's files (renames include both).
+
+    Change.before/after hold test text only. Source membership must come from
+    the base tree and the current disk, without executing either tree's code.
+    """
+    base = set(repo_tests._paths(repo_tests._git(change.repo, "ls-tree", "-r", "-z", "--name-only",
+                                                change.base_commit)))
+    removed, added = [], []
+    for name in change.files:
+        if name in change.unseen or name in change.outside_links:
+            continue
+        path = repo_tests._disk(change.repo, name)
+        if path is None:
+            continue
+        if name in base and not repo_tests._exact_path_exists(path, change.repo):
+            removed.append(name)
+        elif name not in base and path.is_file():
+            added.append(name)
+    return tuple(removed), tuple(added)
+
+
 @dataclass
 class Search:
     """What the stage did: each check's activity, the reasons and next actions its findings give, the findings with
@@ -812,6 +1088,8 @@ class Search:
     # Private Python execution records, deliberately excluded from completion's wire fields.
     outcomes: list[tuple] = field(default_factory=list)
     notes: list[dict] = field(default_factory=list)
+    # Bind a reading to its check object, never to the caller's chosen id.
+    checked: list[tuple[ProposedCheck, dict]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -868,8 +1146,40 @@ def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> di
 def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
-    return Search(activities=[{**_activity(one, placed[one.id], _origin(one, origins)),
-                               "result": "skipped", "reason": why} for one in checks])
+    listed = [(one, {**_activity(one, placed[one.id], _origin(one, origins)),
+                     "result": "skipped", "reason": _module_reason(why, _origin(one, origins))}) for one in checks]
+    return Search(activities=[activity for _, activity in listed], checked=listed)
+
+
+def _module_reason(reason: str, origin: Origin) -> str:
+    """Keep the absent legacy guard visible even when no replay is started."""
+    missing = origin.about.get('missing_modules')
+    return ((reason + '; ' if reason else '') + 'exercised module gone: ' + ', '.join(missing)
+            if missing else reason)
+
+
+def _repository_noncollection(found: dict) -> bool:
+    """Retained applicability only, never defect evidence: a repository collection failure.
+
+    The runner resolves import ownership while the tested tree still exists. Keep that tree's verdict: looking
+    up a base error in the patch can borrow a module added by the patch. A collection_error, including a legacy
+    bare 'cannot import name', supplies no repository authority. Errors (guarded loading and boundary refusals
+    included) can never establish staleness. The shortened display detail is never an ownership decision.
+    """
+    return (found.get('result') == 'failed' and not found.get('reason')
+            and bool(found.get('collection')) and _to_a_result(found))
+
+
+def _legacy_base_failure(base: dict | None, patch: dict) -> bool:
+    """A short legacy base diagnostic can retain a failed-body comparison, never establish stale.
+
+    Named dependencies, origins, custody diagnostics and any second collection failure are excluded.
+    """
+    return bool(base is not None and base.get("result") == "failed" and base.get("collection")
+                and base.get("verdict") == "collection_error" and patch.get("result") == "failed"
+                and patch.get("verdict") == repo_tests.FAILED and not patch.get("collection")
+                and re.fullmatch(r"could not be collected: ImportError: cannot import name (?:[A-Za-z_]\w*|'[A-Za-z_]\w*')",
+                                 base.get("detail", "")))
 
 
 def _summary(found: dict) -> dict:
@@ -899,6 +1209,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     done = Search()
     # Execution records remain private to this invocation, never filled from tool arguments.
     observed_runs = {}
+    import_deltas = None
     budget_exhausted = False
     exhausted_reason = OUT_OF_TIME
     reuse_held = ''
@@ -908,7 +1219,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
     def read(at_base: bool) -> dict | None:
-        nonlocal budget_exhausted, exhausted_reason, reuse_held
+        nonlocal budget_exhausted, exhausted_reason, reuse_held, import_deltas
         from g6.harness.session_frame import check_observer
 
         kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
@@ -924,17 +1235,31 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             reuse_held = reuse_held or learning_reason()
             if reuse_held:
                 return None
+        # A free-form check runs on the bound bytes only to attribute a reading (``attribution_only``); its
+        # ordinary run and result stay as they were when nothing was bound.
+        attributing = (before is not None and not origin.template and not origin.note_only
+                       and isinstance(before, ExecutionSnapshot))
+        bound = before is not None and (origin.template == 'differential.v1' or origin.note_only or attributing)
         ran = _run_check(change, activity["placed"], one.source, node, at_base=at_base,
                          timeout_s=(max(0.001, min(attempt_s, deadline - _clock())) if origin.note_only
                                     else min(attempt_s, _bound(deadline - _clock()))), **rooted,
-                         **({'artefact': before} if before is not None and
-                            (origin.template == 'differential.v1' or origin.note_only) else {}))
+                         **({'artefact': before, **({'attribution_only': True} if attributing else {})}
+                            if bound else {}))
+        if attributing and 'g6_observation' not in ran:
+            record = ran.pop('execution_artifact', None)
+            if record or at_base:
+                activity.execution_artifacts.append(record or {'base_commit': change.base_commit})
         run_seconds.append(float(ran.get("seconds") or 0.0))
         observed(ran)
         observed_runs[at_base] = ran
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        if found.get("unresolved_imports") and isinstance(change, repo_tests.Change):
+            # Compute only when relevant. The inverse delta preserves restoration.
+            if import_deltas is None:
+                import_deltas = _import_path_delta(change)
+            found["absent_changed_paths"] = import_deltas[1 if at_base else 0]
         run_seconds[-1] = float(found.get("seconds", run_seconds[-1]))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
@@ -953,11 +1278,12 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity["note_only"] = True
             activity.probe_runs = []
         done.activities.append(activity)
+        done.checked.append((one, activity))
         if budget_exhausted or deadline - _clock() < 2 * MIN_RUN_S:
             budget_exhausted = True
             reason = (f"{reuse_held} {exhausted_reason}"
                       if origin.label == 'retained' and reuse_held else exhausted_reason)
-            activity.update(result="skipped", reason=reason)
+            activity.update(result="skipped", reason=_module_reason(reason, origin))
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
@@ -980,9 +1306,13 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity.update(result="skipped", reason="budget")
                 continue
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
-            if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
+            both_uncollected = (retained_base is not None and retained_base.get('collection')
+                                and on_patch.get('collection'))
+            if (both_uncollected and _repository_noncollection(retained_base)
+                    and _repository_noncollection(on_patch)):
                 # One the base cannot collect still runs on the patch (a check of an API the change adds); one
-                # neither tree can collect no longer applies.
+                # neither tree can collect in repository code no longer applies. Environment failures and
+                # guarded loading errors say nothing about applicability, even if they keep collection flags.
                 activity.update(result='stale', reason='retained check no longer imports or applies at the base '
                                 'or on the patch', seconds=round(sum(run.get('seconds', 0.0)
                                                                      for run in activity['runs']), 3))
@@ -1002,8 +1332,18 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity["runs"].append({"on": "base commit", **_summary(at_base)})
             if skip:
                 activity["runs"].append({"on": "base commit", "result": "skipped", "reason": skip})
-            verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
-                                                                                                 at_base)
+            if both_uncollected:
+                verdict = {'result': CHECK_ERROR,
+                           'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}",
+                           'reason': ('environment' if on_patch.get('reason') == retained_base.get('reason')
+                                      == 'environment' else 'check_error')}
+            elif origin.label == "retained" and _legacy_base_failure(at_base, on_patch):
+                verdict = {"result": FAILS_ON_BASE_TOO,
+                           "detail": f"fails at the base commit ({at_base['detail']}) and on the patch "
+                                     f"({on_patch['detail']})"}
+            else:
+                verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
+                                                                                                     at_base)
             if verdict.get("differences") and not origin.judge:   # review I6: the base commit observed again
                 again = read(at_base=True) if deadline - _clock() >= MIN_RUN_S else None
                 repeat_held = reuse_held if origin.label == 'retained' else ''
@@ -1033,17 +1373,35 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure, repo_tests.RepoRefused):
             raise   # an operator stop, unconfirmed cleanup or a refusal (no boundary) still reaches the door
         except Exception as exc:
-            if not origin.note_only:
-                # 070c9285's local `stopped` boolean raised here. Preserve that stage output for ordinary checks.
-                raise TypeError("'bool' object is not callable") from exc
             activity.update(result="error", reason=stopped(exc), stopped=f"the check {one.id}")
             if origin.note_only:
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
                                    "detail": activity["reason"]})
         finally:
+            if origin.about.get('missing_modules'):
+                activity['reason'] = _module_reason(activity.get('reason', ''), origin)
             # Skips and propagated stops still report the time of every run that returned.
             activity["seconds"] = round(sum(run_seconds), 3)
     return done
+
+
+def attributed(activity: dict, artifact: str) -> bool:
+    """Whether the runs deciding a check are shown to be on the reviewed bytes: the run's own record of the copy it ran
+    in (``_run_check``'s ``execution_artifact``, made only when the copy's files were the bytes bound before anything
+    ran and the run began on that copy) names the reviewed artifact's digest. No record, or another digest, is False:
+    attribution is shown, never assumed (the review of wire-diagnose, 3). A base-dependent classification also needs
+    the exact proposed source at the base; a change check's ordinary pass or failure needs only the patch record.
+    Preserve readings and observation differences still need both records."""
+    runs = getattr(activity, "execution_artifacts", None) or []
+    if not runs or any(not isinstance(run, dict) for run in runs):
+        return False
+    needs_base = activity.get('result') != UNCONFIRMED_FAILURE and not (
+        activity.get('intent') == 'change' and activity.get('result') == NOT_REFUTED)
+    if not needs_base:
+        runs = [run for run in runs if not run.get('base_commit')]
+    return (all(run.get("artifact_digest") == artifact for run in runs)
+            and any(not run.get('base_commit') for run in runs)
+            and (not needs_base or any(run.get('base_commit') for run in runs)))
 
 
 #: Pool compatibility's guard (``patch_review._loaded_elsewhere``), as a check's run reads it.
@@ -1085,6 +1443,10 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
                                "approximate": origin.template == "differential.v1"}})
         return
     result, about = verdict["result"], f"{one.id} ({origin.label} for {one.requirement_id}, intent {one.intent})"
+    if at_base is not None:
+        on_patch = _owned_dependency_change(on_patch, at_base)
+    if result == CHECK_ERROR and verdict.get("reason") == "environment":
+        done.reasons.append(("environment", f"{about}: {verdict['detail']}"))
     if result in REASONS:
         node = activity["node"]
         reproduction = {"check": one.id, "file": activity["placed"], "text": one.source, "sha256": activity["sha256"],
@@ -1151,8 +1513,10 @@ ERROR_ON_PATCH_SAID = ("ends in a check error on the patch but {base} at the bas
 def _to_a_result(found: dict) -> bool:
     """Whether a run's reading (``reading``) ran to a pass or a failure, the check's own file failing to collect in the
     repository's own code included; a collection that failed outside it (a module this environment lacks) is not one."""
-    return found["result"] in ("passed", "failed") and not (found.get("collection")
-                                                            and found.get("verdict") != repo_tests.FAILED)
+    if found.get("repository_dependency_change"):
+        return found["result"] == "failed"
+    return (found["result"] in ("passed", "failed") and not found.get("unresolved_imports")
+            and not (found.get("collection") and found.get("verdict") != repo_tests.FAILED))
 
 
 def annotate(evaluated: list[dict], done: Search) -> None:

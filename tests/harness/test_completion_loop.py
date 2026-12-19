@@ -3,6 +3,7 @@
 sessions and its critic by fakes. No model is called and nothing a model wrote runs."""
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import os
@@ -13,7 +14,9 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +64,20 @@ class Scouts:
         return "done"
 
 
+@cache
+def _assertion_record(placed: str) -> dict:
+    """Let the real bootstrap recorder type the fixture's test-body assertion."""
+    cls = next(node for node in ast.parse(repo_tests._BOOT).body
+               if isinstance(node, ast.ClassDef) and node.name == "_Counted")
+    namespace = {}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), "<recorder>", "exec"), namespace)
+    node = SimpleNamespace(path=Path(placed), config=SimpleNamespace(rootpath=Path.cwd()))
+    try:
+        exec(compile("raise AssertionError('fixture assertion')", placed, "exec"), {"__name__": "fixture_probe"})
+    except AssertionError as error:
+        return namespace["_Counted"].record(node, SimpleNamespace(when="call"), error)
+
+
 def ran(placed: str, cases: dict[str, str], **more) -> dict:
     """A run of the file at ``placed``, as ``repo_tests`` reports it."""
     failing = [name for name, got in cases.items() if got == "failed"]
@@ -70,6 +87,7 @@ def ran(placed: str, cases: dict[str, str], **more) -> dict:
             "failed_ids": [f"{placed}::{name}" for name in failing], "setup_errors": {},
             "test_outcomes": {f"{placed}::{name}": {"setup": "passed", "call": got, "teardown": "passed"}
                               for name, got in cases.items()},
+            "failure_records": {f"{placed}::{name}": [dict(_assertion_record(placed))] for name in failing},
             "failure_messages": {f"{placed}::{name}": f"assert {name}" for name in failing}, **more}
 
 
@@ -141,6 +159,14 @@ def test_nothing_is_tested_or_spent_when_no_python_changed(world, monkeypatch):
     step = world.advance(scouts)
     assert (step.action, step.text) == (loop.STOP, "")
     assert not scouts.calls and not runs.calls
+
+
+def test_recorded_scout_assertions_pass_the_gate(tmp_path):
+    tree = tmp_path / "tree.json"
+    tree.write_text(TREE, encoding="utf-8")
+    got = loop._read(SimpleNamespace(repo=tmp_path, sources=()), [ran("test_p.py", CASES)])
+    assert got.usable
+    assert loop._gate(tree, got) == []
 
 
 def test_scouts_read_the_base_commit_without_the_fix_or_the_history(world, monkeypatch):
@@ -263,7 +289,10 @@ def test_once_it_has_stopped_the_loop_is_done_for_the_session(world, monkeypatch
     calls = len(runs.calls)
     world.edit(FIXED + "# later\n")
     step = world.advance()
-    assert (step.action, step.text) == (loop.STOP, "")
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (edited repeats disclose the earlier patch and keep its whole report)
+    assert (step.action, step.text) == (
+        loop.STOP, "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop.read_report(world.session, world.state()))
     assert len(runs.calls) == calls
 
 
@@ -335,7 +364,11 @@ def test_the_scouts_are_not_started_without_the_persons_approval(world, monkeypa
 def test_the_persons_line_in_the_key_file_approves_the_scouts(monkeypatch):
     monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": "claude_code", "G6_LLM_MODEL": "a-model"})
     host = loop.scout_host()
-    assert host.__self__.model == "a-model"
+    # Round-7 B4: the run's model kill switch outranks key-file host approval.
+    if os.environ.get("G6_DISABLE_LLM"):
+        assert host is None
+    else:
+        assert host.__self__.model == "a-model"
 
 
 def test_codex_as_the_critic_needs_its_own_line_in_the_key_file(monkeypatch):
@@ -1135,7 +1168,10 @@ def test_once_it_has_stopped_the_review_loop_is_done_for_the_session(world, monk
     assert "THE REVIEW" in world.advance(critic=critic).text
     world.edit(FIXED + "# later\n")
     step = world.advance(critic=critic)
-    assert (step.action, step.text) == (loop.STOP, "") and len(critic.calls) == 1
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (edited repeats disclose the earlier patch and keep its whole report)
+    assert (step.action, step.text) == (
+        loop.STOP, "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop.read_report(world.session, world.state())) and len(critic.calls) == 1
 
 
 def test_the_report_leads_with_what_was_found_fixed_and_left_open(world, monkeypatch):
@@ -1351,7 +1387,9 @@ def test_a_call_after_the_end_keeps_the_code_of_the_stop_it_repeats(world, monke
     world.edit()
     assert world.advance(critic=critic).code == loop.NO_CLEAN_REVIEW
     again = world.advance(critic=critic)
-    assert (again.action, again.text, again.code) == (loop.STOP, "", loop.NO_CLEAN_REVIEW)      # a hook repeats nothing
+    # LEAD NOTE 2026-12-07: repair 2 ruling 4 (repeat delivery keeps the whole report and its stop code)
+    assert (again.action, again.text, again.code) == (
+        loop.STOP, loop.read_report(world.session, world.state()), loop.NO_CLEAN_REVIEW)
     assert len(critic.calls) == 1
 
 
@@ -1766,7 +1804,8 @@ def test_a_row_a_held_log_kept_out_is_written_by_the_sessions_next_call(world, m
         ended = world.advance(critic=critic, said="They misread the task.")
     assert ended.action == loop.STOP and "THE REVIEW" in ended.text and not rows(world)
     again = world.advance(critic=critic)
-    assert (again.action, again.text) == (loop.STOP, "") and len(critic.calls) == 1      # the run ended: this adds only its row
+    # LEAD NOTE 2026-12-07: repair 2 ruling 4 (settling the held row also repeats the whole report)
+    assert (again.action, again.text) == (loop.STOP, ended.text) and len(critic.calls) == 1
     [row] = rows(world)
     assert (row["session"], row["left"]) == (world.session.name, "They misread the task.")
     world.advance(critic=critic)
@@ -2469,7 +2508,10 @@ def test_a_stop_after_a_loop_ended_with_no_new_prompt_says_so(world, monkeypatch
     stopped(world)
     world.edit(FIXED + "# later\n")
     said = stopped(world)
-    assert "did not run" in said.get("systemMessage", "") and "\n" not in said["systemMessage"]
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (Stop discloses the edit before the whole repeated report)
+    assert said.get("systemMessage", "").startswith(
+        "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop._finish_record(hook.folder("s1"))["completion"]["report"])
     assert len(critic.calls) == 1
 
 
@@ -2514,9 +2556,12 @@ def test_a_prompt_while_a_loop_runs_arms_nothing_and_moves_nothing(world, monkey
     prompted(world, "fix double")
     world.edit()
     stopped(world)
-    before = (hook.folder("s1") / "task.json").read_text(encoding="utf-8")
+    before = json.loads((hook.folder("s1") / "task.json").read_text(encoding="utf-8"))
     prompted(world, "and one more thing")
-    assert (hook.folder("s1") / "task.json").read_text(encoding="utf-8") == before
+    # LEAD NOTE 2026-12-08 (follow-up repair 2, ruling 5): only a same-prompt retry skips accumulation, started run or
+    # not, so a different prompt joins the unfinished task; nothing else in the task record moves.
+    after = json.loads((hook.folder("s1") / "task.json").read_text(encoding="utf-8"))
+    assert after == {**before, "task": before["task"] + "\n\nand one more thing"}
 
 def test_a_review_that_failed_read_nothing_so_the_next_prompt_may_review_the_same_patch(world, monkeypatch):
     Reviewed(monkeypatch)
@@ -3217,8 +3262,13 @@ def test_a_run_that_dies_in_its_final_review_already_owes_its_row(world, monkeyp
     world.edit()
     world.advance(critic=critic)
     monkeypatch.setattr(loop, "_final_review", dies)
-    with pytest.raises(failure):
-        world.advance(critic=critic, said="They misread the task.")
+    if failure is RuntimeError:
+        # Full-run R2: ordinary review failures produce the nonblocking Stop error.
+        step = world.advance(critic=critic, said="They misread the task.")
+        assert step.action == loop.STOP and step.code == "stop_step_error"
+    else:
+        with pytest.raises(failure):
+            world.advance(critic=critic, said="They misread the task.")
     assert not rows(world) and not world.state().get("done")
     world.edit(BASE)
     loop.advance(world.repo, TASK, world.base, world.session.parent / "s2", critic=reviewer("never"))

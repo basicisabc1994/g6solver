@@ -150,7 +150,13 @@ def _calls(store, meter, ids) -> dict:
         "OwnerScope.week_grid": (lambda provider: scope.week_grid(provider), {"provider": "codex"}),
         "OwnerScope.kept_grid": (lambda provider: scope.kept_grid(provider), {"provider": "codex"}),
         "OwnerScope.keep_grid": (lambda provider: scope.keep_grid(provider, START + 2 * WEEK, NOW + hour), {"provider": "codex"}),
-        "OwnerScope.keep_reading": (lambda provider: scope.keep_reading(provider, NOW + hour), {"provider": "codex"}),
+        "OwnerScope.keep_reading": (lambda provider, reading_key: scope.keep_reading(provider, NOW + hour,
+                                                                                     reading_key=reading_key),
+                                    {"provider": "codex", "reading_key": "a snapshot"}),
+        # loop-stop limits (wksfu4#2): a capture is bound to one snapshot and to the settlement position before its fetch
+        "OwnerScope.settlement_position": (lambda provider: scope.settlement_position(provider), {"provider": "codex"}),
+        "OwnerScope.reading_captured": (lambda provider, reading_key: scope.reading_captured(
+            provider, NOW + hour, reading_key=reading_key), {"provider": "codex", "reading_key": "a snapshot"}),
         "OwnerScope.week_venture": (lambda provider: scope.week_venture(provider, START), {"provider": "codex"}),
         "OwnerScope.week_held": (lambda provider, account: scope.week_held(provider, account, START, START + WEEK),
                                  {"provider": "codex", "account": "model"}),
@@ -808,7 +814,8 @@ _OF_INSTANTS_AND_COUNTS = {
     ("g6.operator.store", "reserve_span", "span[0] <= span[1] < span[2]"),
     ("g6.operator.store", "reserve_span", "span[1] + 1 < recorded"),
     ("g6.operator.store", "reserve_span", "_us(self.store.clock()) + 1 < recorded"),
-    ("g6.operator.store", "keep_reading", "kept >= at"),
+    # changed on purpose (loop-stop limits, wksfu4#2): keep_reading no longer returns early on ``kept >= at`` before its
+    # lock, since even an older reading's first delivery records its (unordered) provenance
     ("g6.operator.store", "keep_reading", "kept < at"),
     ("g6.self_maintenance.pacing", "ceiling", "day >= 7"),
     ("g6.self_maintenance.pacing", "standing", "ends > now"),
@@ -1085,11 +1092,15 @@ def test_a_reading_reaches_the_store_in_one_place_and_a_decision_is_given_one_re
     assert tellers == {("g6.self_maintenance.pacing", "_account"), ("g6.self_maintenance.usage", "_told")}, tellers
     usage_functions = {f.name: ast.unparse(f) for f in _functions(_TREES[usage.__name__])}
     refresh = usage_functions["refresh"]
-    assert refresh.index("self._told(provider, taken)") < refresh.index("self.readings[provider] = taken")
+    # changed on purpose (loop-stop limits, wksfu4#2 and review 3's C2): each fetch announces with its own position
+    assert refresh.index("self._told(provider, taken, position)") < refresh.index("self.readings[provider] = taken")
     givers = {(name, _inside(tree, node)) for name, tree in _TREES.items() for node in ast.walk(tree)
               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_account"}
+    # ``tell`` asks which snapshot a time-only announcement names, through the one reader, recording nothing itself
     assert givers == {("g6.self_maintenance.pacing", "_look"), ("g6.self_maintenance.pacing", "next_room"),
-                      ("g6.self_maintenance.pacing", "_hear")}, givers
+                      ("g6.self_maintenance.pacing", "_hear"), ("g6.self_maintenance.pacing", "tell")}, givers
+    tell = ast.unparse(next(f for f in _functions(_TREES[pacing.__name__]) if f.name == "tell"))
+    assert "self._account(provider, read_at, record=False)" in tell
     store_tree = _TREES[store_module.__name__]
     writes = {_inside(store_tree, node) for node in ast.walk(store_tree) if isinstance(node, ast.Constant)
               and isinstance(node.value, str) and "INTO week_readings" in node.value}
@@ -1208,7 +1219,9 @@ def test_a_charge_written_after_a_reading_was_taken_goes_on_top_of_it(kind, rese
 @pytest.mark.parametrize("kind", _READERS)
 def test_a_charge_settled_before_a_reading_was_taken_may_be_in_it(kind, reset, how, monkeypatch):
     """The control, in the honest order: the 30 is settled, and the reading of 60 is taken a minute later. It may hold the
-    30, so the week stands at 60, and 20 more is admitted."""
+    30, so the week stands at 60, and 20 more is admitted. Changed on purpose (loop-stop limits, wksfu4#2): a caller's
+    own reader announces the capture as it takes it (``meter.tell``); the loop's reader does so in its refresh. Without
+    that, a callback's reading stays additive, as a delayed delivery cannot show its order (tests/limits)."""
     clock = [LAST_DAY]
     store = OperatorStore(":memory:", clock=lambda: clock[0])
     try:
@@ -1220,6 +1233,8 @@ def test_a_charge_settled_before_a_reading_was_taken_may_be_in_it(kind, reset, h
         assert settle() == 30
         clock[0] += timedelta(minutes=1)
         holder.take(60, clock[0], _RESETS[reset])
+        if kind != "the loop's reader":
+            meter.tell("codex", clock[0])                              # taken now, and said so as it is taken
         extra = meter.reserve("codex", clock[0], 20)
         assert extra.admitted and extra.used == 60, (extra.used, extra.reason)
     finally:

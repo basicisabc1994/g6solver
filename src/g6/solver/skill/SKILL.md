@@ -79,8 +79,19 @@ under an unknown step name raises `ValueError` with `G6_E_SOLVER_UNKNOWN_STEP`.
 
 ## Alone and composed
 
-It has no block, so over MCP `g6_invoke("solver", ...)` answers `G6_E_NO_BLOCK`; `g6_describe("solver")` serves this
-skill. From Python: `from g6.solver import ConstraintSpec, SolverInput, solve`.
+Over MCP, `g6_invoke("solver", op, params_json)` (since 0.5.0; maturity `experimental`, research):
+
+- `solver.steps`: the 15 steps, their runner names and fallback categories.
+- `solver.classify_task`: `goal`, `context`; simple, moderate or complex, by the deterministic classifier.
+- `solver.profile_for`: `complexity`; the steps that run and are skipped.
+- `solver.plan_run`: the plan for a `goal`, without running a step.
+- `solver.evaluate_constraints`: each deterministic constraint on an `answer`.
+- `solver.red_flags`: empty, refusal and repetition flags on a step's `text`.
+- `solver.solve`: `goal`, `constraints`, `step_outputs={step name: value}`; runs the plan over the values you supply
+  and checks the final answer.
+
+No answer is above `qualified-draft`. `g6_describe("solver")` serves this skill. From Python:
+`from g6.solver import ConstraintSpec, SolverInput, solve`.
 
 Composed:
 

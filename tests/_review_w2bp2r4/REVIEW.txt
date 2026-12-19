@@ -1,0 +1,217 @@
+Adversarial review 4 (LAST): claude/050-w2b-p2 at 0eed011c
+Compared with dce5aecd; all remediation belongs to claude/050-w2b-p2-fu.
+
+1. Verdict
+
+Request follow-up changes for one additional candidate-binding defect (F1).
+Two additional limits are reproduced: concurrent advisory receipt attribution
+(L1), and the unscoped Python entry's route parity (L2). No repair is proposed
+or made on this lane. M1, M2 and M3 pass their exercised MCP regressions.
+The two previously assigned issues are not additional findings in this report.
+
+New independent reviewer suite at 0eed011c: 4 failed, 30 passed, 2 skipped.
+The four failures represent F1 twice, L1 once and L2 once.
+Comparable base selection: 2 failed, 1 passed (F1/L1 fail; L2 passes).
+Regression selections: 265 passed; 224 passed with 5 fixture skips and
+5 known-case deselections; 71 door/parity/promotion checks passed.
+
+Rerun the independent suite, ALWAYS naming its test file:
+  python tests/_review_w2bp2r4/run_review.py 0eed011c tests/_review_w2bp2r4/test_adversarial.py -q --tb=short -ra
+
+Rerun comparable base cases:
+  python tests/_review_w2bp2r4/run_review.py dce5aecd tests/_review_w2bp2r4/test_adversarial.py -k "interleaved_mcp_review or (calibration_for_another_candidate and bound_mcp) or direct_python" -q --tb=short
+
+The runner resolves the supplied revision, archives its src/tests/docs and
+pyproject.toml, and obtains README.md/AGENT_GUIDE.md from the same revision.
+It copies only review-4 Python files into that snapshot. Production imports
+are checked against the snapshot's src. Each process receives fresh state,
+client-home and temporary directories under this review folder, disabled model
+configuration and missing provider program paths. A subprocess guard prevents
+git commits and provider program execution. No git commits, network/model calls,
+or real client-home reads/writes were performed. The review uses no new MCP tool.
+
+Evaluation and typed persistence are scripted unless explicitly described.
+The scope, consumer, policy reader, real calibration decoder, budget selection,
+reply producer and compact reply are production code. The public Python-entry
+tests keep the real entry and script tree inspection/_assess only. Memory
+records validate every typed schema and retain session/invocation identities;
+they establish consumer ordering, not real ledger durability or protection scans.
+
+2. Findings and reproduced limits
+
+All independent node names below have this prefix:
+  tests/_review_w2bp2r4/test_adversarial.py::
+
+F1. A calibration measured for another candidate can authorize trained routing.
+Classification: must-close in the FOLLOW-UP, P2; present at the base too.
+Nodes:
+  test_calibration_for_another_candidate_cannot_train[mcp]
+  test_calibration_for_another_candidate_cannot_train[bound_mcp]
+Failure line: test_adversarial.py:126
+  assert route(reply)["router"] == "cold_rule", route(reply)
+Actual: trained / slow / measured_cost, including the mounted policy digest.
+
+The fixture writes a valid versioned calibration artifact and loads it through
+signal_admission.load with a frozen Expected identity for candidate 777...777.
+The policy itself names control.CANDIDATE, and every other binding matches:
+signal, family, exact policy bytes and dataset. The real loader admits the
+artifact for its expected candidate. The consumer then records that different
+candidate's signal_calibration and nevertheless uses the current policy as
+trained. This is not an identity-free acknowledgement or a forged Admission
+object: both records are schema-valid and the loader is real.
+
+Cause: src/g6/harness/trained_route.py:170-172 compares the admitted policy and
+dataset and the POLICY's candidate, but never the ADMISSION's candidate.
+src/g6/harness/control.py:460 checks the admission's family, not its candidate.
+Calibration for one candidate therefore crosses into another candidate's route.
+This is conditional on the host mounting the inconsistent pair; no shipped
+policy/admission or model-family switch is claimed. The host seam can prevent
+it by construction, but the trained consumer does not enforce that binding.
+
+dce5aecd: FAIL on the bound_mcp counterpart with the same trained route.
+Pre-opening the real scope on both revisions avoids base's already-known M1
+entry defect hiding the consumer behavior. No gate/evidence promotion escape
+is established; the effect demonstrated is selection of trained mode/allowance.
+
+L1. Another overlapping review makes the first review drop its check link.
+Classification: limit, P2, pre-existing; advisory record attribution only.
+Node: test_interleaved_mcp_review_keeps_its_own_receipt_links
+Failure line: test_adversarial.py:358
+  assert overclaim_a.data["current_receipt_events"] == [observed["receipt"]]
+Actual: []; expected the check event written in review A's invocation.
+
+Two threads open distinct frame.entry/tool_review_patch invocations for the
+same session. A opens its real scope and records a schema-valid completed check.
+B then opens, produces its MCP reply and closes. A then produces its reply.
+Both routes still train correctly, and the check remains in the session ledger,
+but A's overclaim_observed loses its current_receipt_events link.
+
+Cause: src/g6/harness/control.py:371-372 takes the latest review_invoked across
+the entire session as the cutoff for receipts, rather than the active review's
+own invocation. B's newer opening excludes A's earlier check. This is not a
+trained-mode leak, a changed outcome or a demonstrated verification bypass.
+dce5aecd: FAIL with the identical missing advisory receipt link.
+
+L2. The direct Python entry does not open the mounted route.
+Classification: limit, P3; MCP remains the surface of record and works.
+Node: test_direct_python_and_mcp_expose_the_same_mounted_route
+Failure line: test_adversarial.py:273
+  assert route(python) == route(mcp), (route(python), route(mcp))
+Actual: Python None; MCP trained / slow / measured_cost with the policy digest.
+
+Both calls have the same bound frame, mounted policy, task, base, requirements
+and scripted assessment. Python executes with no active Review, writes no route
+decision and omits mode_route; MCP opens a measured scope. The positive
+scoped-Python controls pass for fast and slow,
+including the entire full reply, request_id/run_id presence, warning_card and
+completion_state. Direct Python callers can explicitly use control.reviewing.
+
+Cause: src/g6/harness/patch_review.py:1016 (entry) and :1061 (body) do not open a
+review scope; src/g6/mcp/review_reply.py:54 does. Route reply_fields at
+src/g6/harness/trained_route.py:235 reads only an active scope.
+dce5aecd: PASS for the same unscoped parity test, because both entries omit
+mode_route there. The observable asymmetry follows the measured-MCP repair;
+it does not independently falsify M1-M3 on the required MCP surface.
+
+3. Answers to (a)-(e)
+
+(a) Independent MCP reviews, both within one session and in different sessions,
+keep their own fast/slow route, policy digest, mode event, invocation link and
+budget object under barriers at the policy/mode writes. Calibration -> policy
+-> mode -> invocation ordering holds per review. A rewritten/deleted policy
+after its policy record does not change that in-flight review's captured choice;
+the next review reads the replacement or reports missing. Advisory receipt
+attribution has L1. The requested stale identity probe is retained separately
+in test_known_followup_boundary.py and exercises the already-assigned writer
+acknowledgement trust issue; it is not an additional finding here.
+
+(b) Case/whitespace variants OFF, " off " and tab/newline OfF disable reads.
+Only normalized "off" disables: on, empty, false, 0, disabled and unknown do
+not. This matches switched_off's existing semantics, not an invented boolean
+parser. Deep nesting, huge integers, oversize bytes, nested duplicate keys,
+nonfinite constants, overflow and scalar/non-object JSON never train or raise.
+Hard-linked files and a Windows junction ancestor are refused before admission.
+Two symbolic-link cases cannot be established here (section 5). Source changes
+between completed read and act use the captured bytes/digest consistently.
+
+(c) M1/M2/M3 and the named reply-inventory/planted-branch controls pass the
+regression selection. Scoped Python and MCP full replies match exactly for
+both trained modes, with deterministic request ids solely for comparison.
+Default compaction preserves the route and envelope fields. L2 describes the
+unscoped Python limit. The Python/MCP/CLI parity and promotion suite passes
+71 tests. No GUI/TUI implementation changes are in the reviewed diff, and no
+interactive GUI/TUI execution or separate graphical parity suite is claimed.
+
+(d) Changing trained fast to trained slow changes only mode_route in the full
+replies for missing-check, failing-check and protected-change evidence. The
+selected meters remain exactly FAST_REVIEW/SLOW_REVIEW. Reasons, outcomes,
+warning_card, completion_state and separate merge approval remain identical;
+no case promotes to verified. Earlier evidence/integrity/cap regressions pass.
+These checks script evidence at the evaluation boundary: they do not establish
+real protection scanning, ledger durability, or that all stages draw on the
+meter (the existing meter's readings-only limitation remains).
+
+(e) Final route regression selection: 265 passed, 19 deselected, no errors.
+It includes passing review-3 deadline nodes after decode/validation, rather
+than excluding the whole deadline test. Only the assigned read-stage cases,
+assigned acknowledgement cases and accepted blocked-read case are deselected.
+Review 1's consumer/helper, review 2, review 3, and all three lane repair suites
+are included. tests/_review_w2bp2r4/test_regression_{lane,r1}_memory.py retain
+the original lane/review-1 assertions and explicitly replace their git/disk
+fixture with the new memory fixture; all 56 adapted cases pass. This is not
+the original disk integration fixture. The real-stop lane test is not adapted.
+MCP/contract/reply-inventory selection: 224 passed, 5 skipped, 5 deselected;
+the skips are the renderer fixture's prohibited synthetic commit, and the
+deselections are the supplied pre-existing text_leaf failures.
+
+Regression commands:
+  python tests/_review_w2bp2r4/run_review.py 0eed011c tests/_review_w2bp2r1/test_consumer.py tests/_review_w2bp2r1/test_helper_baseline.py tests/_review_w2bp2r2/test_adversarial.py tests/_review_w2bp2r3/test_adversarial.py tests/_review_w2bp2r3/test_reply_preservation.py tests/_review_w2bp2r4/test_regression_lane_memory.py tests/_review_w2bp2r4/test_regression_r1_memory.py tests/harness/test_w2b_p2_repair1.py tests/harness/test_w2b_p2_repair2.py tests/harness/test_w2b_p2_repair3.py -k "not blocked_policy_read and not (test_finite_deadline_reason and read) and not test_nonrecord_success_ack" -q --tb=short -ra
+  python tests/_review_w2bp2r4/run_review.py 0eed011c tests/mcp tests/contract tests/repair_question6/test_reply_inventory.py -k "not text_leaf" -q --tb=short -ra
+  python tests/_review_w2bp2r4/run_review.py 0eed011c tests/core/test_invoke_parity.py tests/core/test_door_promotion.py -q --tb=short -ra
+
+Final logs, all in this directory:
+  head independent: result-0eed011c430c-runtime-0eed011c-b45d093d.txt
+  comparable base: result-dce5aecdd0a7-runtime-dce5aecd-7841ca4b.txt
+  route regressions: result-0eed011c430c-runtime-0eed011c-0d9cf49b.txt
+  MCP/contracts/inventory: result-0eed011c430c-runtime-0eed011c-a9e82630.txt
+  doors/parity/promotion: result-0eed011c430c-runtime-0eed011c-55dd2d0e.txt
+  original disk diagnostic: result-0eed011c430c-runtime-0eed011c-8edb9ea5.txt
+  supplementary known-boundary probe: result-0eed011c430c-runtime-0eed011c-a37f272d.txt
+
+4. Unreproduced suspicions
+
+No additional independent defect is promoted from reading alone. Actual disk
+record interleaving/durability and replacement during the filesystem's path
+checks/open remain unestablished. Completed-file replacement is covered; that
+is not evidence about every possible filesystem interleaving. Symbolic-link
+coverage is incomplete because of the sandbox's required-privilege refusal.
+
+5. Tests the sandbox stopped; fixture and runner notes
+
+New retained nodes:
+  test_linked_policy_is_refused_before_admission[file_symlink]
+  test_linked_policy_is_refused_before_admission[directory_symlink]
+Both skip at test_adversarial.py:249 after WinError 1314 from link creation
+(required privilege not held), before the reader is exercised. The hardlink
+and junction counterparts pass.
+
+The original review-1 test_disk_record_can_bind_in_this_sandbox still fails
+its binding diagnostic with PermissionError(13, 'Access is denied') in
+repo_tests.py:919/tempfile/shutil cleanup. Its trace is retained at
+snapshot-0eed011c430c/tests/_review_w2bp2r1/disk-errors.json. This is the already
+stated sandbox limit, not a finding. Permissions were not changed.
+
+The unmodified lane's 30 cases and 26 review-1 cases depend on a fixture that
+uses git commit to create its synthetic base. The guard stopped those commits;
+the memory adapters above exercise 29 and 27 assertions respectively without
+creating a commit. The remaining real-stop lane case is explicitly skipped.
+All five test_report_error_return_and_all_outcome_renderers parameters also
+need that prohibited fixture commit and are skipped; they are not ACL findings.
+
+Initial runner-only errors were corrected: double-registering conftest as a
+plugin, and replacing Popen with a function that could not support a Windows
+MCP type annotation. The final guard subclasses Popen. An initial door-test
+failure due to the archive omitting root README.md was corrected by loading
+the two root documents from the named revision; the final 71-test run passes.
+None of these setup mistakes is a production finding. No production file was
+edited, and git diff/status outside this ignored review directory are empty.

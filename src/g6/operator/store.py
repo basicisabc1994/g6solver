@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS week_settled (ref TEXT PRIMARY KEY, at_us INTEGER NOT
 CREATE TABLE IF NOT EXISTS week_ticks (ref TEXT PRIMARY KEY, tick TEXT NOT NULL CHECK (length(tick) > 0));
 CREATE TABLE IF NOT EXISTS week_readings (owner TEXT NOT NULL, provider TEXT NOT NULL,
     read_us INTEGER NOT NULL CHECK (typeof(read_us) = 'integer'), PRIMARY KEY (owner, provider));
+CREATE TABLE IF NOT EXISTS week_reading_provenance (owner TEXT NOT NULL, provider TEXT NOT NULL,
+    read_us INTEGER NOT NULL CHECK (typeof(read_us) = 'integer'),
+    captured INTEGER NOT NULL CHECK (typeof(captured) = 'integer' AND captured IN (0, 1)),
+    reading_key TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (owner, provider, read_us));
 CREATE TRIGGER IF NOT EXISTS week_settled_after_start BEFORE INSERT ON week_settled
     WHEN NEW.at_us < (SELECT start_us FROM week_spans WHERE ref = NEW.ref)
 BEGIN SELECT RAISE(ABORT, 'a settlement cannot end before its reservation began'); END;
@@ -242,6 +247,14 @@ class OperatorStore:
             if "read_at" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(week_grids)")}:
                 self.conn.execute("ALTER TABLE week_grids ADD COLUMN read_at TEXT NOT NULL DEFAULT ''")
                 self.conn.commit()
+            if "reading_key" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(week_reading_provenance)")}:
+                try:
+                    self.conn.execute("ALTER TABLE week_reading_provenance ADD COLUMN reading_key TEXT NOT NULL DEFAULT ''")
+                    self.conn.commit()
+                except sqlite3.OperationalError:      # another opener may have added it since: refused only if still absent
+                    if "reading_key" not in {row["name"] for row in
+                                             self.conn.execute("PRAGMA table_info(week_reading_provenance)")}:
+                        raise
 
     def script(self, sql: str) -> None:
         """Run a script that commits on its own (``executescript`` does), holding the store's lock, so it can never commit
@@ -811,14 +824,33 @@ class OwnerScope:
             raise ValueError("a settlement cannot be stamped: its time would be past what a clock can show") from None
         self.conn.execute("INSERT INTO week_settled VALUES (?, ?)", _plain(ref, stamp))
 
-    def keep_reading(self, provider: str, read_at: datetime | None) -> None:
+    def settlement_position(self, provider: str) -> int:
+        """The append-only settlement position for this owner/provider, independent of every clock.
+
+        A reader takes this before fetching and compares it under the capture transaction's lock. A settlement
+        committed during the fetch changes it even when its stamp was backdated by a clock rollback.
+        """
+        provider = _name(provider, "a provider")
+        with self.immediate():                # SQLite's own integer: a rowid, or the 0 COALESCE gives
+            return self.conn.execute("SELECT COALESCE(MAX(t.rowid), 0) FROM week_settled t"
+                                     " JOIN week_spans s ON s.ref = t.ref WHERE s.owner = ? AND s.provider = ?",
+                                     _plain(self.owner, provider)).fetchone()[0]
+
+    def keep_reading(self, provider: str, read_at: datetime | None, *, captured: bool = False,
+                     reading_key: str = "", settlement_position: int | None = None) -> None:
         """Record that a reading of the provider's account was taken at ``read_at``: the newest such time, which only moves
         forward. Every reading is recorded, whether or not it says when the provider's week ends, as it is taken or, at
         the latest, as it is given to a meter (``BudgetMeter.tell``), and so before any stamp is written after it
         (``_kept_times``): no charge settled after a reading was taken is dated inside it. ``None`` is no time, and records
-        nothing. A time with no moment after it for a stamp to carry is a ``ValueError``, and is not recorded."""
+        nothing. A time with no moment after it for a stamp to carry is a ``ValueError``, and is not recorded.
+
+        ``captured`` means the reader announced this snapshot before publishing it, with the settlement position
+        taken before its fetch still unchanged. First delivery fixes that snapshot's key and provenance in the same
+        transaction as the reading floor; replay cannot promote it or lend it to another snapshot. Missing keys in
+        older folders establish no capture order. Only the first snapshot at a timestamp can establish order."""
         read_at = utc(read_at)
         provider = _name(provider, "a provider")
+        reading_key = _name(reading_key, "a reading key")
         if read_at is None:
             return
         at = _us(read_at)
@@ -826,13 +858,28 @@ class OwnerScope:
             _moment(at + 1)
         except OverflowError:
             raise ValueError("a reading's time leaves no moment after it for a settlement's stamp") from None
-        kept = self._read_time(self.owner, provider)
-        if kept is not None and kept >= at:
-            return
         with self.immediate():
-            kept = self._read_time(self.owner, provider)       # looked at again under the lock, before it is written
+            kept = self._read_time(self.owner, provider)
+            ordered = (captured is True and reading_key != "" and (kept is None or kept < at)
+                       and type(settlement_position) is int
+                       and settlement_position == self.settlement_position(provider))
+            self.conn.execute("INSERT OR IGNORE INTO week_reading_provenance"
+                              " (owner, provider, read_us, captured, reading_key) VALUES (?, ?, ?, ?, ?)",
+                              _plain(self.owner, provider, at, 1 if ordered else 0, reading_key))
             if kept is None or kept < at:
                 self.conn.execute("INSERT OR REPLACE INTO week_readings VALUES (?, ?, ?)", _plain(self.owner, provider, at))
+
+    def reading_captured(self, provider: str, read_at: datetime | None, *, reading_key: str = "") -> bool:
+        """Whether this exact reading's capture was announced before delivery; missing provenance is unordered."""
+        read_at = utc(read_at)
+        provider = _name(provider, "a provider")
+        reading_key = _name(reading_key, "a reading key")
+        if read_at is None or not reading_key:
+            return False
+        row = self.conn.execute("SELECT captured FROM week_reading_provenance"
+                                " WHERE owner = ? AND provider = ? AND read_us = ? AND reading_key = ?",
+                                _plain(self.owner, provider, _us(read_at), reading_key)).fetchone()
+        return row is not None and type(row["captured"]) is int and row["captured"] == 1
 
     def _read_time(self, owner: str, provider: str) -> int | None:
         """The newest time of a reading recorded for the provider (``keep_reading``), or ``None``."""

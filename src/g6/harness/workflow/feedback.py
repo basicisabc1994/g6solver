@@ -80,12 +80,17 @@ class FeedbackStore:
             ok = False
         return [] if ok else ["an entry that is not this project's feedback, or closes no open invitation: refused"]
 
-    def entries(self) -> list[dict]:
-        """Every entry, oldest first; ``RecordUnreadable`` when the store cannot be read."""
+    def _entries(self) -> list[dict]:
+        """Checked raw entries for durable preferences and internal accounting."""
         try:
             return self._chain.entries()
         except (RecursionError, MemoryError):
             raise RecordUnreadable("a stored JSON record exceeds decoder limits") from None
+
+    def entries(self) -> list[dict]:
+        """Unexpired entries, oldest first; ``RecordUnreadable`` when the store cannot be read."""
+        moment = datetime.now(UTC)
+        return [e for e in self._entries() if policy.retained(e["body"]["at"], "feedback", now=moment)]
 
     def _append(self, held, kind: str, ident: str, body: dict) -> None:
         try:
@@ -96,7 +101,7 @@ class FeedbackStore:
     def opted_in(self) -> tuple[bool, str]:
         """Whether the person opted in, and why not. The latest opt-out in the store stands over the environment."""
         try:
-            latest = next((e["body"]["choice"] for e in reversed(self.entries()) if e["kind"] == "opt"), "")
+            latest = next((e["body"]["choice"] for e in reversed(self._entries()) if e["kind"] == "opt"), "")
         except (RecursionError, MemoryError):
             raise RecordUnreadable("a stored JSON record exceeds decoder limits") from None
         env = os.environ.get(OPT_IN_ENV)
@@ -128,7 +133,7 @@ class FeedbackStore:
 
     def last_invitation(self) -> datetime | None:
         try:
-            times = [_time(e["body"]["at"]) for e in self.entries() if e["kind"] == "invited"]
+            times = [_time(e["body"]["at"]) for e in self._entries() if e["kind"] == "invited"]
         except (RecursionError, MemoryError):
             raise RecordUnreadable("a stored JSON record exceeds decoder limits") from None
         return max(times) if times else None

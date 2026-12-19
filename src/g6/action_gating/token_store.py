@@ -7,14 +7,43 @@ from __future__ import annotations
 from g6.core.decoder_limits import json_value as _decode_json
 
 from datetime import UTC, datetime
+from functools import wraps
 import json
 import os
+import sqlite3
+import threading
 from typing import Any
 
 from g6.core.storage import open_db
 
 # Relative to $G6_HOME (see g6.core.storage); the archive defaulted to the working directory.
 _DEFAULT_DB = "action_gating/action_gating.db"
+LOCK_WAIT_SECONDS = 5.0
+
+
+class LedgerBusy(TimeoutError):
+    """The durable ledger is busy after a bounded wait, not unreachable."""
+
+
+def _locked(method):
+    """Serialize complete transactions on the shared connection, including commit.
+
+    SQLite's own busy timeout bounds contention with other connections/processes;
+    this lock also prevents threads from sharing an unfinished transaction.
+    """
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        if not self._lock.acquire(timeout=LOCK_WAIT_SECONDS):
+            raise LedgerBusy("The gate-token ledger is busy; try again later.")
+        try:
+            return method(self, *args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise LedgerBusy("The gate-token ledger is busy; try again later.") from None
+            raise
+        finally:
+            self._lock.release()
+    return call
 
 
 class ActionGatingStore:
@@ -23,6 +52,7 @@ class ActionGatingStore:
     def __init__(self, db_path: str | None = None) -> None:
         db_path = db_path or os.getenv("ACTION_GATING_STORE_PATH") or _DEFAULT_DB
         self._db_path = db_path
+        self._lock = threading.Lock()
         self._conn = open_db(db_path, check_same_thread=False)
         self._create_tables()
 
@@ -67,6 +97,7 @@ class ActionGatingStore:
     def _json(value: Any) -> str:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
+    @_locked
     def persist_gate_authorization(
         self,
         *,
@@ -121,6 +152,7 @@ class ActionGatingStore:
                 ),
             )
 
+    @_locked
     def load_gate_authorization(self, gate_token: str) -> dict | None:
         row = self._conn.execute(
             """
@@ -151,6 +183,7 @@ class ActionGatingStore:
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
 
+    @_locked
     def consume_gate_token(self, gate_token: str) -> bool:
         with self._conn:
             cur = self._conn.execute(

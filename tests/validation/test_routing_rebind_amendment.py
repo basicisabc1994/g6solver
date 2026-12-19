@@ -46,10 +46,12 @@ SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.
 REPAIR = HERE / "amendments/2026-11-30/routing_semantic_select_repair1.json"
 CONSENT_DISCOVER = HERE / "amendments/2026-12-05/routing_consent_discover_rebind.json"
 EVERY_ROUTE_REBIND = HERE / "amendments/2026-12-05/routing_every_route_rebind.json"
+INTEGRATION_050 = HERE / "amendments/2026-12-06/routing_050_integration_rebind.json"
 
 
 def _before_semantic() -> dict:
     return {**run.route_digests(),
+            **{route: row["before"] for route, row in freeze.read(INTEGRATION_050)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
             "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
@@ -114,4 +116,6 @@ def test_every_route_is_bound_as_it_stands_and_no_task_changed():
                                           "review": freeze.read(RELEASE)["routes"]["review"]["after"],
                                           run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["after"],
                                           **{route: row["after"] for route, row in
-                                             freeze.read(EVERY_ROUTE_REBIND)["routes"].items()}}
+                                             freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
+                                          **{route: row["after"] for route, row in
+                                             freeze.read(INTEGRATION_050)["routes"].items()}}

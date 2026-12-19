@@ -11,6 +11,8 @@ unit G6 is waiting for the chat to write; that correction and an approval both a
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import dataclasses
 import json
 import sqlite3
@@ -243,8 +245,11 @@ def test_the_decision_and_its_intervention_commit_together(tmp_path, monkeypatch
     with pytest.raises(sqlite3.OperationalError, match="injected"):
         rig.runtime.decide(mid, "approve", "approve", reason="ok", actor="human")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.runtime.decisions.all(mid) == [] and rig.missions.events(mid, kind="approval.decided") == []
     assert [q["unit"] for q in rig.runtime.decisions.pending(mid)] == ["approve"]  # still waiting for the person
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def _insert(rig, mid: str, detail: dict) -> None:

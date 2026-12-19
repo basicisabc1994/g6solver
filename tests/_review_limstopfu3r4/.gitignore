@@ -1,0 +1,7 @@
+snapshots/
+cases/
+temp/
+bootstrap-home/
+__pycache__/
+*.log
+*-results.xml

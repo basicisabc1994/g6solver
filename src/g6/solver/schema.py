@@ -242,14 +242,14 @@ class SolverOutput(BaseModel):
                        "properties only" if self.success else "no deterministic named check passed on the answer")
             card = warning_card(E_INCOMPLETE,
                                 f"An incomplete run: {missing} did not run (no runner was supplied), and {checked}. "
-                                "This is a qualified draft of part of the plan, not a verified answer.",
+                                "This is a qualified draft of part of the plan; answer correctness is not established.",
                                 "Supply a runner for each step that did not run, or skip it explicitly with "
                                 "skip_steps, then run again; or review the answer knowing those steps never ran.")
         elif self.success:
             names = ", ".join(c.name for c in self.checks if c.kind == "deterministic")
             card = warning_card(E_CHECKED_DRAFT,
                                 f"The named checks passed ({names}); they check those properties only, so this "
-                                "is a qualified draft, not a verified answer.",
+                                "is a qualified draft; answer correctness is not established.",
                                 "Review the answer against anything the checks do not cover.")
         else:
             card = warning_card(E_UNCHECKED,

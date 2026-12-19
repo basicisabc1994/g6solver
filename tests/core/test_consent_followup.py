@@ -24,6 +24,8 @@ anything, and the runner, refused at once on a folder no person started. What is
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import asyncio
 import importlib.util
@@ -133,6 +135,8 @@ G6_CHILD, SANDBOX, PROGRAM = "g6", "sandbox", "program"
 #: Each child G6's MCP, metaharness and self-maintenance code starts, directly or through a function or class of
 #: ``g6.core`` that starts one, by module, innermost function or class, and what starts it, with what it is.
 CHILDREN = {
+    # Model reranking delegates to the core selector, whose admitted caller may be the person's host program.
+    ("mcp/selector.py", "g6_select", "g6.core.selector.select"): PROGRAM,
     ("mcp/improve.py", "_spawn", "subprocess.Popen"): G6_CHILD,                      # the runner, in the loop's folder
     ("mcp/improve.py", "_run_act", "subprocess.Popen"): G6_CHILD,                    # a person's act, in the loop's folder
     # b076aa08: the three sandbox runs go through guidance_builders.script_run, which calls sandbox.run_script and marks
@@ -390,6 +394,7 @@ def test_a_real_act_child_refuses_a_g6_its_dialog_did_not_name(rig, monkeypatch,
     """The check is the act's process's own: given a binding that names other G6 code, or another folder, it refuses
     before it runs anything, and records nothing."""
     monkeypatch.undo()                                                    # the real _run_act, not the rig's
+    restore_host_guard(monkeypatch)
     monkeypatch.setenv("G6_HOME", str(rig.tmp / "home"))
     marker = rig.tmp / "domain-ran"
     rig.domain.write_text(rig.source + f"\nPath({str(marker)!r}).touch()\n", encoding="utf-8")
@@ -401,6 +406,8 @@ def test_a_real_act_child_refuses_a_g6_its_dialog_did_not_name(rig, monkeypatch,
     assert not marker.exists() and not (rig.root / CYCLE_LOG).is_file()
     good = improve._run_act(root, runner.read_settings(root), {**request, "binding": bound})
     assert code(good) == "G6_E_LOOP_ENROLLED", good                      # the same request, as named, enrols
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # Finding 3, a changed agreement named as one (nearest: one_fact_two_rules): what was agreed is compared first ---------
@@ -1920,6 +1927,9 @@ THE_RULE, BY_RULE, FROM_RULE, MADE_WHOLE, RUN_FOLDER, BOUND, PRINTED, WORDS, NOT
 #: Each place under ``src/g6`` that names one of the four, by module and innermost function or class, with how many
 #: times it names them, what it is, and why. Any other, or a count that moves, fails the inventory.
 PATH_PLACES = {
+    ("harness/environment_failure.py", "probe"): (NOT_IMPORT, 2,
+        "checks whether the observed git executable is absolute before comparing it with G6's control executable; "
+        "neither occurrence builds a Python import path"),
     # the distill merges and the stdin placeholder (cf654f3b, 5fbc2bc2, c9d212f2, fef7645e, de9ce646, 61e71811, decd7a04):
     # each refuses or checks a path a record, a configuration or the environment names; none builds an import path
     ("distill/acceptance_gate.py", "_chronology"): (NOT_IMPORT, 1, "a registration and concept path in git history, refused "
@@ -1957,11 +1967,15 @@ PATH_PLACES = {
     ("workforce/truth.py", "run_isolated"): (WORDS, 1, "says the test's child runs -I"),
     # 4 since the 0.3 merges: the three in the child's script, and a report field's check that a copy's Python names are
     # relative (``python_sources``), which is no import path
-    ("workforce/repo_tests.py", "<module>"): (MADE_WHOLE, 8, "a repository's tests (-I) put the resolved repository's "
+    ("workforce/repo_tests.py", "<module>"): (MADE_WHOLE, 11, "a repository's tests (-I) put the resolved repository's "
                                                              "folders first, after dropping '' and their own folder; "
                                                              "the collect-only bootstrap text records the runtime's "
                                                              "sys.path before any repository path and refuses absolute "
                                                              "or parent-relative collected definition paths"),
+    ("workforce/repo_tests.py", "_blame"): (NOT_IMPORT, 1,
+        "the frozen failure path must be absolute before attribution; it never builds an import path"),
+    ("harness/verification_search.py", "_owned_dependency_change"): (NOT_IMPORT, 1,
+        "a counterpart loaded-module identity must be repository-relative before it can establish deletion"),
     # since the certificate issuance window before 0.3.0 (review-cfu3, finding 1): no longer BOUND. The three are in
     # the bootstrap, the loop children's own text; its environment names no import path
     ("core/promotion_custody.py", "<module>"): (MADE_WHOLE, 3, "the evaluator child (-I) inserts the roots of its list "
@@ -2053,6 +2067,8 @@ PATH_PLACES = {
     ('harness/investigator.py', '_exact_public_text'): (NOT_IMPORT, 2, 'absolute spellings of masking roots in public '
                                                                    'text; never a child import path'),
     ('workforce/verify.py', 'test_selection'): (NOT_IMPORT, 2, 'reject absolute candidate names while deriving static import roots; no child import path or interpreter is built'),
+    ('research/component.py', 'checked'): (NOT_IMPORT, 1, 'reject a research scratch path outside its pinned home; never a child import path'),
+    ('workforce/bench.py', '_canonical_tree'): (NOT_IMPORT, 1, 'merged learning-lane tree digest rejects absolute repository-relative names; never a child import path'),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),

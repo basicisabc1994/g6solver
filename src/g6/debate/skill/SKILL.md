@@ -54,8 +54,16 @@ input raises `ValueError` with `G6_E_DEBATE_INPUT`, `G6_E_DEBATE_LIMIT` or `G6_E
 
 ## Alone and composed
 
-It has no block, so over MCP `g6_invoke("debate", ...)` answers `G6_E_NO_BLOCK`; `g6_describe("debate")` serves this
-skill. From Python: `from g6.debate import AgentRole, DebateAgent, overlap_agreement, run_debate`.
+Over MCP, `g6_invoke("debate", op, params_json)` (since 0.5.0; maturity `experimental`, research: no benefit has
+been measured):
+
+- `debate.run_debate`: `question`, `agents=[{name, role}]`, `rounds`, `context`, through the model the person
+  configured; with none it is refused (`G6_E_NO_MODEL`) before any call.
+- `debate.overlap_agreement`: the lexical floor over a `transcript` you supply.
+- `debate.judge_agreement`: the configured model's reading beside the floor; with no model, the floor alone.
+
+No answer is above `qualified-draft`. `g6_describe("debate")` serves this skill. From Python:
+`from g6.debate import AgentRole, DebateAgent, overlap_agreement, run_debate`.
 
 Composed:
 

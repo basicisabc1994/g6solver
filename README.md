@@ -56,6 +56,19 @@ These replies carry `completion_state`; discovery replies such as `g6_components
   cloud sharing follows the current-request own-provider exemption or your grant ([consent](#use-it)).
 - **Small parts.** 40 components in the core harness, each usable on its own, extensions that join the library one at
   a time, and 11 bundles that package them for one problem each (intended as worked examples/illustrations not capabilities).
+
+Grounding over `g6_invoke` reports advisory passage readings beside the lexical result as
+`result.check.model_reading` (or one per entry in `result.checks`). The model must copy a whole source sentence;
+G6 checks its offsets and reruns the lexical check on that quote. A reading never changes status or the gate.
+Google's LangExtract adapter is optional: `pip install ".[langextract]"`, separate from `all`. Without it,
+G6 reports `optional_library="not_installed"` and can use the registry's `ctx_langextract` backend through the
+existing caller and consent rules. An installed library that fails to import or extract is reported without a
+fallback send. `G6_GROUNDING_ENGINE=lexical` turns reading off; `engine_guidance` explains lexical limits when
+reading is unavailable. A host must supply the reading caller through `g6.core.semantic.request(llm=caller)`;
+ordinary MCP calls stay lexical even with a configured default model. Raw registry calls retain the lexical block.
+Python callers can explicitly import
+`GroundingBlock` and `GroundingInput` from `g6.grounding.advisory`.
+
 ## How the checks and limits work
 
 The [essays](https://g6solver.com/essays/) describe the design. What a check establishes depends on its inputs and
@@ -124,7 +137,7 @@ References:
 Two different things are easy to confuse here.
 
 - **Your agent drives G6.** This is how G6 is used. Over MCP, your agent:
-  - calls G6's tools (71 after `g6 setup`);
+  - calls G6's tools (72 after `g6 setup`);
   - builds each next call from G6's own replies: the server's instructions, the call templates `g6_select` returns,
     and the `repair` step a refusal carries;
   - stops and tells you whenever a reply says only you can decide.
@@ -261,6 +274,32 @@ Python, started with `-P` so that the packages in the project's folder never rep
 version's `using-g6` skill for it (replacing an earlier copy), and allows patch review, the one sensitive operation the
 first review needs. Restart the client afterwards. Its last lines show the first review call.
 
+Optional, off unless you choose it: `g6 setup --statusline` (or yes at setup's question) wraps your existing Claude Code
+status line with G6's observer, so `g6_allowances` can read Claude's rate limits. Your command runs as before; G6 keeps
+the original and `g6 setup --remove-statusline` puts it back. `--statusline-shell` and
+`--statusline-invocation-shell` name the shells when the defaults (PowerShell inside cmd on Windows, sh elsewhere) do
+not match yours.
+
+Removal restores the receipt's original `statusLine` value, or deletes the key if it was originally absent, while
+preserving your current other settings. If you already restored that value yourself, removal leaves `settings.json`
+bytes and modification time unchanged, retires G6's receipt, journal and backup, and reports "already removed".
+The following `g6 doctor` check is clean. If `statusLine` differs from both the installed and original values, or a
+legacy receipt has only a digest and no installed value, setup and doctor report `G6_E_STATUSLINE_CHANGED` and the
+same step: `Edit statusLine in <settings path> by hand.` G6 keeps the receipts and journal for that refusal.
+
+An unmanaged G6 wrapper without installation evidence produces `G6_E_STATUSLINE_UNMANAGED` together with
+`G6_E_STATUSLINE_CHANGED` and that same manual step; doctor reports a warning. `G6_E_STATUSLINE_IDENTITY` means
+G6 could not establish the settings directory's filesystem identity or safely migrate old spelling-keyed evidence.
+Check access to the named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying.
+An old spelling-keyed receipt with an interrupted journal, or ambiguous records, is preserved with that refusal.
+
+A missing Claude settings directory is a clean "not installed" state. Installation records store its device and
+inode (volume and file index on Windows); the saved path is a hint. Renaming a directory retains its receipt;
+a replacement at its old path cannot inherit it. Evidence for other directory identities is ignored. Before each
+write or retirement step, G6 checks the locked directory again. A replacement or lost identity stops writes with
+`G6_E_STATUSLINE_DIRECTORY_CHANGED`; inspect the settings directory and `G6_HOME/setup/statusline` before retrying.
+JSON numbers retain their original tokens, including large decimals and exponents; NaN and Infinity are refused.
+
 If the client already has an entry called `g6`, setup leaves it as it is and stops. See it with `claude mcp get g6` (or
 `codex mcp get g6`). To replace it, remove it with `claude mcp remove --scope user g6` (or `codex mcp remove g6`), then
 run `g6 setup` again.
@@ -310,7 +349,7 @@ Not a programmer? Ready-made **bundles** (double-click apps) are described in th
 
 ## Use it
 
-**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 71 tools.
+**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 72 tools.
 
 - Discovery and composition: `g6_help`, `g6_find`, `g6_components`, `g6_describe`, `g6_invoke`, `g6_compose`; `g6_agentic_run` lets a model stand in for a declared part after a declared limit or computation failure, or replace a successful answer when the caller names a part. Remote admission records provider consent; local admission records local model; process callers record allowed in code; refusal records refused by the consent check. The reply names the model and keeps the original answer beside it.
 - Patch review and missions: `g6_review_patch`, `g6_review_until_clean`, `g6_premortem`, `g6_mission_*` (six).
@@ -436,8 +475,7 @@ separate account to enforce that separation.
 
 The public `v0.1.0` tag is immutable. [The launch release notes](docs/releases/launch.md) say what ships, what does
 not, and its limits; [the v0.1.1 release gates](docs/releases/v0.1.1.md) list the checks required before
-recommending a new release. 0.4.0 is the second beta, installed from this repository (nothing on PyPI):
-[its release notes](docs/releases/v0.4.0.md) and [known limits](docs/releases/v0.4.0-known-limits.md).
+recommending a new release. 0.5.0 is the third beta, installed from this repository (nothing on PyPI): [its release notes](docs/releases/v0.5.0.md) and [known limits](docs/releases/KNOWN_LIMITS.md).
 Patch review and the completion loop refuse on macOS.
 
 ## What is in it
@@ -485,19 +523,22 @@ Patch review and the completion loop refuse on macOS.
 | Patch review for a coding agent's Python patch (`g6_review_patch`) | `implemented`. Its two studies are registered and have not run |
 | Governed learning: hints credited from paired runs, a promotion gate for harness changes | `implemented`. Earlier self-training benchmark gains are withdrawn pending re-validation |
 | Bundles (11) | `implemented`. Downloads come with the first release; their study has not run (see [Research](site/docs/research.md)) |
-| Research kernel (the evidence kernel's audit view, governed adaptation, the mission bridge) | `wired-but-inert`: the evidence kernel has no flag and no product code calls it; the other two are off unless `G6_ECHA_RESEARCH=1` and `G6_MISSION_BRIDGE=1` |
+| Research kernel (the evidence kernel's audit view, governed adaptation, the mission bridge) | `experimental`: one component, `research`, through `g6_invoke` and `g6.invoke`: the claim rule, the ledger check, the certificate audit view and the worked example; the mission screen and the recorded-value replay; local validation of a candidate guard (no promotion). The research component returns its answer labelled research and `qualified-draft` at most, and calling the component is the opt-in, so it needs no flag; a direct Python import still needs `G6_ECHA_RESEARCH=1` or `G6_MISSION_BRIDGE=1`. No product code calls it |
 | G6 helps independent coding agents on held-out tasks | `aspirational`: protocol published, not run |
 | Meta-harness: tune G6 to your own recurring work (`g6.metaharness`) | `implemented`. The studies run with it are on the [Research](site/docs/research.md) page, as a worked example |
 | Completion loop (`g6_review_until_clean`) | `implemented`. Measured on seven training bugs only |
 | Stop review: repository tests, retained checks and default model-free probes; other-family investigation and review after your grant | `implemented`. Not yet measured |
 | Cloud sharing admission (`g6_cloud_*`) | `implemented`, `g6.invoke` included; calling-client exemption and source/provider grants, with revocation and disclosure. Not yet measured in a real client's dialog |
 | Self-improvement loop (`g6_improve_*`) | `implemented`. Not yet measured: an unattended week, adoption |
+| Design mission step: your agent's candidate through confined tests and a repair ladder (`algorithm_design.autonomous_step`) | `implemented`, sensitive: the person allows it. G6 writes no code; a pass is `qualified-draft`. Not yet measured |
+| Maintenance controller (`self_maintenance.cycle`) | `implemented` as a dry run: it plans the next cycle and starts no engineer. A live cycle is refused until the mission container |
 | Allowances; behaviour questions | `implemented`. Not yet measured against real provider windows, or with real people |
 | Context Engine (`g6_knowledge_*`) | `implemented`, search by words. Retrieval quality not yet measured |
 | Workflow record | `implemented`, on by default (`G6_WORKFLOW_RECORD=off` turns it off). Its suggestions not yet measured |
 | `using-g6` routing to every tool | `implemented`. No routing session run yet |
 | Learning from failures: the library of learned checking methods and G6's model of itself (`g6_failure_record`, `g6_distill_*`, `g6_library*`, `g6_self_model`) | `implemented`. Not yet measured: the distillation study has not run |
-| Research runner (`g6_research_*`) | `wired-but-inert`: off until research authority is turned on and a host runner is attached |
+| Research runner (`g6_research_*`) | `implemented`, off until the owner turns research authority on; `g6-mcp` then attaches its research host (`g6.distill.host`). Its ticks hold, with the reason, until the owner's host supplies measured budget room, isolation and its executor and repository ports |
+| Multi-agent debate and the staged solver (`debate`, `solver`, through `g6_invoke`) | `experimental`, research: no benefit has been measured. Nothing measures whether a debate answers better than one call, or than self-consistency at the same number of calls |
 | G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; opening pull requests is designed |
 
 Application-level improvements remain unestablished. The published studies and their limits are on the

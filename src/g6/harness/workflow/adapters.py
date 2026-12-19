@@ -15,6 +15,8 @@ kept only when the run began and ended in that process; otherwise it is absent, 
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 import time
@@ -28,6 +30,7 @@ from typing import Any
 
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import digest
+from g6.core.refusals import refusal_code
 from g6.harness import question_store as qs
 from g6.harness.workflow import policy
 from g6.harness.workflow.record import Event, ProjectRecord, Ref, event_id, now, project_id, workflow_source
@@ -104,12 +107,15 @@ class _Run:
         self.sources = (workflow_source(self.project),)
         self.run = self.record.start_run(self.task, kind, origin, baseline_sha256=self.baseline, at=at,
                                          extra={"process": PROCESS})
-        first = self.record.events(task=self.task, run=self.run)[0]
+        # Writers need the original opening binding even after its period hides it from readers.
+        held = self.record._read(self.record.run_chain(self.task, self.run))
+        first = held[0]
         if first.data.get("process") == PROCESS:
             _started.setdefault(self.run, time.monotonic())
         else:
             _started.pop(self.run, None)
-            self.write("run_resumed", PROCESS, at=at)
+            if kind != "loop_session" or not any(e.kind == "loop_ended" for e in held):
+                self.write("run_resumed", PROCESS, at=at)
 
     def seconds(self) -> float | None:
         """Since this process began the run; None when another process did."""
@@ -144,13 +150,13 @@ def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, 
     scope = (assessment or {}).get("scope") if isinstance((assessment or {}).get("scope"), dict) else {}
     run = _Run(repo, task, "review_job", job_id, at=started_at, base=scope.get("base_commit") or "")
     search = scope.get("search") if isinstance(scope.get("search"), dict) else {}
-    refused = _CODE.match(str(reply.get("error") or ""))
+    refused = refusal_code(reply) or None     # declared, or leading its error: never read from inside the words
     ref = _saved_ref(job_id, saved) if assessment else None
     reasons = [r for r in (assessment or {}).get("reasons") or [] if isinstance(r, dict)]
     data = {"client": client or _CLIENT.get() or None,
             "outcome": str((assessment or {}).get("outcome") or "")[:80] or None,
             "state": str(reply.get("completion_state") or "")[:40] or None,
-            "refusal_code": refused[1] if refused else None,
+            "refusal_code": refused,
             "review_seconds": _number(scope.get("seconds")), "model_calls": _number(search.get("model_calls")),
             "integrity_reasons": sum(r.get("stage") == "integrity" for r in reasons),
             "requirements_failed": sum(isinstance(r, dict) and r.get("status") == "failed"
@@ -178,7 +184,10 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
                  base: str = "") -> str:
     """One step of a completion loop, from its saved state: the run, each review round once, and, when the loop has
     stopped, its end and the moment its report was returned. Replaying the same state adds nothing."""
-    if getattr(step, "action", "") == "wait":          # another step owns the state; this one did nothing
+    from g6.harness.completion_loop import ALREADY_ENDED
+
+    if getattr(step, "action", "") == "wait" or getattr(step, "note", "") == ALREADY_ENDED:
+        # A waiting step or an ended replay observes no new work or report.
         return ""
     run = _Run(repo, task, "loop_session", Path(session).name, at=at, base=base)
     from g6.harness.workflow import evidence
@@ -235,14 +244,21 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
             final = review_data(state["final_assessment"])
             extra.update({k: final[k] for k in ("requirements", "not_established", "checks_skipped", "questions", "unknowns",
                                                "integrity_reasons", "unconfirmed")})
+        from g6.harness.completion_records import requests_sent
+
+        # the loop's own count of requests that went out before a refused review, where it kept one (a typed int)
+        sent = requests_sent(state)
         run.write("loop_ended", native, at=at, artifact=last or "",
-                  data={"ending": ending or None, "code": code or None, "reviews": len(reviews), **extra})
+                  data={"ending": ending or None, "code": code or None, "reviews": len(reviews), **extra,
+                        **({"requests_sent": sent} if sent is not None else {})})
         if _HOOK.get() and not evidence.checked(run.record.events(task=run.task, run=run.run)):
             reason = code or ("review_not_run" if reviews else "no_review")
             run.write("turn_unchecked", reason, at=at, data={"reason": reason, "client": _CLIENT.get()})
-        seconds = run.seconds()
-        run.write("report_returned", native, at=at, artifact=last or "", data={"run_seconds": seconds},
-                  refs=_report_ref(session), missing=() if seconds is not None else ("run_seconds",))
+        text = getattr(step, "text", "")
+        if isinstance(text, str) and text.strip():
+            # This adapter runs after a step: it never observed the beginning of the whole loop's span.
+            run.write("report_returned", sha256(text), at=at, artifact=last or "",
+                      refs=_report_ref(session), missing=("run_seconds",))
     return ""
 
 
@@ -272,7 +288,7 @@ def observe_step(repo: str | os.PathLike, task: str, session: Path, step: Any, *
 def _report_ref(session: Path) -> tuple[Ref, ...]:
     try:
         report = Path(session) / "report.md"
-        return (Ref("report", Path(session).name, sha256(report.read_bytes())),) if report.is_file() else ()
+        return (Ref("report", Path(session).name, sha256(report.read_bytes())),) if _fs_probe.is_file(report) else ()
     except OSError:
         return ()
 
@@ -314,9 +330,12 @@ def observe_task(repo: str | os.PathLike, task: str, kind: str, native: str, *, 
 @_never_fails
 def observe_project(repo: str | os.PathLike, kind: str, native: str, *, at: str, data: Mapping | None = None) -> str:
     """An inspection or a correction of the whole project record: counted once, against the project's most recent
-    run (it has no task of its own). With no run there is nothing to count it against, and nothing is written."""
+    run (it has no task of its own). A shell without its original opening binding receives no new observation.
+    With no bound run there is nothing to count it against, and nothing is written."""
     record = ProjectRecord(project_id(repo))
-    newest = max((e for e in record.events() if e.kind == "run_started"), key=lambda e: e.at, default=None)
+    openings = [first for task, run in dict.fromkeys((e.task, e.run) for e in record.events())
+                for first in record._read(record.run_chain(task, run))[:1]]
+    newest = max(openings, key=lambda e: e.at, default=None)
     if newest is None:
         return "no run to count it against"
     record.append(Event(project=record.project, task=newest.task, run=newest.run, kind=kind,
@@ -358,10 +377,10 @@ def question_events(project: str, task: str) -> tuple[Event, ...]:
     return tuple(found)
 
 
-def task_view(project: str, task: str) -> tuple[Event, ...]:
+def task_view(project: str, task: str, *, questions: bool = True) -> tuple[Event, ...]:
     """Everything G6 observed for the task: its recorded events and A's question events, oldest first. Empty when G6
     observed nothing, which is "unknown", never "nothing happened"."""
-    events = [*ProjectRecord(project).events(task=task), *question_events(project, task)]
+    events = [*ProjectRecord(project).events(task=task), *(question_events(project, task) if questions else ())]
     return tuple(sorted(events, key=lambda e: e.at))        # a stable sort: the written order within one second
 
 

@@ -20,6 +20,8 @@ from g6.distill.records import CapabilityExtension, Concept, Evidence, FailureRe
 
 #: How long a measured reading of G6's own import graph and protected set stays fresh in this process.
 LOCAL_TTL_S = 3600.
+#: The owner's research authority file. Absent or malformed reads as every authority off; only owner issuance writes it.
+AUTONOMY = Path(__file__).parents[1] / 'self_training/autonomy.json'
 CASE_FIELDS = ('unit_id', 'provenance', 'files', 'target', 'changed_lines', 'before_tests', 'after_tests', 'known_wrong')
 NEEDS_CASE = ('Distillation learns only from independent training failures. Record the failure with '
               'g6_failure_record and a case_json object holding unit_id, provenance, files, target, changed_lines, '
@@ -105,28 +107,52 @@ def _derived(family, source_id):
 
 
 def _put_once(record):
+    """Record ``record`` unless it is already stored; True when this call wrote it."""
     store = Stores().for_model(type(record))
     try:
         old = store.get(record.content_id)
     except KeyError:
         store.put(record)
-    else:
-        if old != record:
-            raise ValueError('persisted record differs from its identity')
+        return True
+    if old != record:
+        raise ValueError('persisted record differs from its identity')
+    return False
+
+
+def _named_steps(error, steps):
+    """review-dfufu3r4#4: a job that recorded rows and then failed names them, never "before any state change".
+    A refusal that renders itself keeps its own steps after the job's; any other error becomes the committed-steps
+    refusal (its failed write was rolled back by its own transaction)."""
+    from g6.distill.ledger import CommittedStepsRefusal, PartialAuthorityWrite
+    if not steps:
+        return error
+    if isinstance(error, (CommittedStepsRefusal, PartialAuthorityWrite)):
+        error.committed_steps = [*steps, *error.committed_steps]
+        return error
+    refusal = CommittedStepsRefusal()
+    refusal.committed_steps = list(steps)
+    return refusal
 
 
 class Service:
     def __init__(self, *, jobs=None, synthesizer=None, runners=None, snapshot=None,
-                 simulation_inputs=None, registration='', now=time.time, config=None):
+                 simulation_inputs=None, registration='', now=time.time, config=None, host=None):
         self.jobs, self.synthesizer = jobs, synthesizer
         self.runners = {} if runners is None else dict(runners)
         self.snapshot, self.simulation_inputs = snapshot, simulation_inputs
         self.registration, self.now = registration, now
         self._graph = None
-        self.config = config if config is not None else Path(__file__).parents[1] / 'self_training/autonomy.json'
+        self.config = config if config is not None else AUTONOMY
+        #: `host(config) -> Runner`: what g6-mcp attaches under the default key once research authority is on.
+        self.host = host
         for folder, runner in self.runners.items():
-            original = runner.stop
-            runner.stop = lambda prior=original, key=folder: prior() or self._stop_path(key).exists()
+            self._attach(folder, runner)
+
+    def _attach(self, folder, runner):
+        original = runner.stop
+        runner.stop = lambda prior=original, key=folder: prior() or self._stop_path(key).exists()
+        self.runners[folder] = runner
+        return runner
 
     def _local_snapshot(self, now):
         from g6.core import stop
@@ -243,7 +269,18 @@ class Service:
         synth = self.synthesizer
         if self.jobs is None:
             return refused('G6_E_JOB_HOST_REQUIRED', 'Host job store required; no work started.')
+        steps = []   # rows this job recorded, in order: named in its reply if a later step fails
+
         def run():
+            try:
+                return work()
+            except Exception as error:
+                named = _named_steps(error, steps)
+                if named is error:
+                    raise
+                raise named from error
+
+        def work():
             from g6.distill.held_out import oracle
             from g6.distill.synthesis import propose_concept
             from g6.workforce.repo_tests import RepoRefused
@@ -276,7 +313,9 @@ class Service:
                                            'reason': 'unit held out: never training data'})
                             continue
                         training = _derived(family, failure.record_id) or _labelled(failure, case, result)
-                        _put_once(training)
+                        wrote = _put_once(training)
+                    if wrote:
+                        steps.append(('training record', training.content_id))
                     row['training_record_id'] = training.record_id
                     failures.append(training)
                 labels.append(row)
@@ -312,10 +351,12 @@ class Service:
             concept = concepts[-1] if concepts else propose_concept(cases, synthesizer=synth)
             if isinstance(concept, dict):
                 return {**concept, 'labels': labels, 'duplicates': duplicates, 'skipped': skipped}
-            _put_once(concept)
+            if _put_once(concept):
+                steps.append(('concept', concept.content_id))
             result = synth.synthesise(concept, cases)
             if result.reuses:
                 from g6.core.ledger import ChainLedger, LedgerError
+                reused = []
                 with failure_writer():
                     try:
                         journal = ChainLedger(state_path('distill', 'reuse_ledger.jsonl'))
@@ -323,11 +364,15 @@ class Service:
                             body = reuse.model_dump(mode='json')
                             if not any(row['id'] == digest(body) for row in journal.entries()):
                                 journal.append('reuse', digest(body), body)
+                                reused.append(('reuse', digest(body)))
                     except (RecursionError, MemoryError) as exc:   # a home ledger line past the decoder
                         raise LedgerError("a ledger line exceeds the JSON decoder's limits") from exc
+                steps.extend(reused)
             for candidate in result.candidates:
-                _put_once(candidate.contract)
-                _put_once(candidate)
+                if _put_once(candidate.contract):
+                    steps.append(('method contract', candidate.contract.content_id))
+                if _put_once(candidate):
+                    steps.append(('candidate', candidate.content_id))
             # Admission is a distinct host operation; never invent a registration.
             from g6.distill.acceptance_gate import AcceptanceDecision, decide_batch
             from g6.distill.library import Library
@@ -390,16 +435,23 @@ class Service:
         return recorded.model_dump(mode='json')
 
     def _runner(self, folder):
-        return self.runners.get(folder)
+        runner = self.runners.get(folder)
+        if runner is None and folder == '' and self.host is not None:
+            from g6.self_training.autonomy_gate import authority
+            if authority(self.config).permits('research'):
+                runner = self._attach(folder, self.host(self.config))
+        return runner
 
     def research_admission(self, folder=''):
         from g6.self_training.autonomy_gate import authority
         runner = self._runner(folder)
         config = runner.config if runner is not None else self.config
         if not authority(config).permits('research'):
-            return refused('G6_E_RESEARCH_AUTHORITY', 'Owner research authority is off. The owner grants it in '
-                           'self_training/autonomy.json (level and research), a protected file that changes only '
-                           'through owner issuance; no MCP call grants it. g6_research_status reads it.')
+            return refused('G6_E_RESEARCH_AUTHORITY', 'Owner research authority is off, so no research runner is '
+                           'attached. Next step, for the owner only: grant level and research in the installed '
+                           "package's self_training/autonomy.json, a protected file that changes only through owner "
+                           'issuance; g6-mcp then attaches its research host on the next call. No MCP call grants '
+                           'it; g6_research_status reads it.')
         if runner is None:
             return refused('G6_E_RESEARCH_HOST_REQUIRED', 'No host research runner is attached to this server. The '
                            "owner's host service attaches one with its engineer missions, budget meter and "

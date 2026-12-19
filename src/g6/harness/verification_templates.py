@@ -39,7 +39,12 @@ the five of this version:
 
 An instance is data, never code: ``{id, template, requirement_id, intent, bindings}`` (``template_instances``). A name
 in the bindings is a dotted name of the letters A to Z (either case), digits and ``_``, a module path and then a
-top-level attribute (``package.module.function``); an exception is a built-in exception's name or such a dotted name;
+top-level attribute (``package.module.function``); for example.v1 and differential.v1 it may also name a method of a
+class at a module's top level (``package.module.Class.method``, ``resolve_callable``): a ``@classmethod`` or
+``@staticmethod`` called through the class, or an ordinary method called on a fresh instance built for each call from
+the bindings' ``receiver`` (JSON arguments the class's own ``__init__`` takes, ``receiver_data``); a nested,
+decorated or metaclass class, a property or other decorated member, an inherited member or constructor and a custom
+``__new__`` are refused; an exception is a built-in exception's name or such a dotted name;
 there is no keyword and no double-underscore name in either. A literal is JSON
 data (no tuple, set, bytes, number that is not finite, or key that is not text), at most ``MAX_DEPTH`` levels deep and
 ``MAX_BINDINGS_CHARS`` characters as JSON. Anything else is refused, and so is the whole review, before anything runs.
@@ -85,7 +90,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from g6.core import component_process
 from g6.core.git_name import shown
 from g6.harness import verification_search as vs
-from g6.harness.behaviour_runner import example_text
+from g6.harness.behaviour_runner import bind_member, example_text
 from g6.workforce import repo_tests
 
 REQUIREMENT_SATISFACTION = "requirement_satisfaction"
@@ -239,6 +244,9 @@ class ExampleCase(Call):
 class ExampleBindings(_Strict):
     function: Name
     cases: list[ExampleCase] = Field(min_length=1, max_length=MAX_INPUTS)
+    #: For an ordinary method (``package.module.Class.method``): the JSON arguments of the class's call that builds a
+    #: fresh instance for each case.
+    receiver: Call | None = None
 
 
 class RelationBindings(_Strict):
@@ -302,6 +310,8 @@ class DifferentialBindings(_Strict):
     function: Name
     mode: Literal["outputs", "exceptions"]
     calls: list[Call] = Field(min_length=1, max_length=MAX_INPUTS)
+    #: As example.v1's: the JSON arguments that build a fresh instance for each call of an ordinary method.
+    receiver: Call | None = None
 
     @model_validator(mode="after")
     def _short(self):
@@ -589,12 +599,15 @@ class Tree:
 
 @dataclass(frozen=True)
 class Target:
-    """A name a binding resolved to: a built-in (``kind`` "builtin") or a top-level name of a module file."""
+    """A name a binding resolved to: a built-in (``kind`` "builtin"), a top-level name of a module file, or a method a
+    top-level class of a module file defines in its own body (``kind`` one of ``METHOD_KINDS``, ``attribute``
+    ``Class.method``, ``owner`` the class's definition)."""
     module: str
     attribute: str
     file: str = ""
     node: ast.AST | None = None
     kind: str = "module"
+    owner: ast.ClassDef | None = None
 
     def spec(self) -> list[str]:
         """The name as the compiled check reads it from its literal: ``[kind, module, attribute]``."""
@@ -682,6 +695,86 @@ def resolve(tree: Tree, dotted: str, side: str) -> Target:
     return Target(module, attribute, rel, found)
 
 
+#: The kinds of method a binding may name, by how the call reaches it: an ordinary method of a fresh receiver G6 builds
+#: from JSON arguments (``method``), a ``@classmethod`` and a ``@staticmethod`` through the class itself.
+METHOD_KINDS = ("method", "classmethod", "staticmethod")
+
+
+def resolve_callable(tree: Tree, dotted: str, side: str) -> Target:
+    """What ``dotted`` names for a call on ``side``: a top-level name (``resolve``) or, where ``package.module.Class``
+    is no module, a method ``Class`` defines in its own body, read from files only. A class reached by an import or an
+    assignment, a nested class, a decorated class or one with a metaclass, an inherited member, a property and any
+    other decorator are refused with the reason, never followed."""
+    parts = dotted.split(".")
+    if len(parts) < 3 or _module_file(tree, parts[:-1], side) or not any(
+            _module_file(tree, parts[:end], side) for end in range(1, len(parts) - 1)):
+        return resolve(tree, dotted, side)
+    if not _module_file(tree, parts[:-2], side):
+        raise Inapplicable(f"{dotted}: no module {'.'.join(parts[:-1])} or {'.'.join(parts[:-2])} {WHERE[side]}: G6 "
+                           "binds a module's top-level name or a method of a class at its module's top level, never "
+                           "one of a nested class")
+    owner = resolve(tree, ".".join(parts[:-1]), side)
+    where = f"{'.'.join(parts[:-1])} {WHERE[side]}"
+    if not isinstance(owner.node, ast.ClassDef):
+        raise Inapplicable(f"{dotted}: no module {'.'.join(parts[:-1])}, and {where} is not a class statement of its "
+                           "module (G6 follows no import or assignment to a class)")
+    if owner.node.decorator_list or owner.node.keywords:
+        raise Inapplicable(f"{dotted}: {where} is a decorated class or one with a metaclass, whose methods G6 cannot "
+                           "read from the class body")
+    node, _ = _top_level(ast.Module(body=owner.node.body, type_ignores=[]), parts[-1])
+    if node is None:
+        raise Inapplicable(f"{dotted}: no method {parts[-1]} in the body of {where} (G6 does not follow inheritance)")
+    if isinstance(node, ast.AsyncFunctionDef):
+        raise Inapplicable(f"{dotted} is an asynchronous method {WHERE[side]}: a template calls it synchronously")
+    if not isinstance(node, ast.FunctionDef):
+        raise Inapplicable(f"{dotted} is not a def in the body of {where} (an assignment, alias or import is not "
+                           "followed)")
+    decorators = [d.id if isinstance(d, ast.Name) else "" for d in node.decorator_list]
+    if not decorators:
+        kind = "method"
+    elif decorators in (["classmethod"], ["staticmethod"]):
+        kind = decorators[0]
+    else:
+        raise Inapplicable(f"{dotted} is " + ("a property" if "property" in decorators else "a decorated method")
+                           + f" {WHERE[side]}: G6 binds an ordinary method, a classmethod or a staticmethod")
+    if kind != "staticmethod" and not (node.args.posonlyargs or node.args.args):
+        raise Inapplicable(f"{dotted} takes no positional parameter for its receiver {WHERE[side]}")
+    return Target(owner.module, f"{parts[-2]}.{parts[-1]}", owner.file, node, kind, owner.node)
+
+
+def receiver_data(target: Target, receiver: Call | None, side: str) -> dict | None:
+    """The JSON arguments G6 calls an ordinary method's own class with to build a fresh receiver for each call, checked
+    against the class's own ``__init__``; None for any other callable. Refused (``Inapplicable``): a receiver stated
+    for a callable that takes none, none stated for an ordinary method, a class with its own ``__new__``, a constructor
+    inherited from a base (G6 cannot read it from the class body), a decorated or asynchronous ``__init__``, and
+    arguments ``__init__`` does not take."""
+    name = f"{target.module}.{target.attribute}"
+    if target.kind != "method":
+        if receiver is not None:
+            raise Inapplicable(f"{name}: receiver is stated only for an ordinary method, which needs an instance")
+        return None
+    if receiver is None:
+        raise Inapplicable(f"{name} is an ordinary method: it needs receiver, the JSON arguments G6 calls its class "
+                           "with to build the instance")
+    body = ast.Module(body=target.owner.body, type_ignores=[])
+    init, _ = _top_level(body, "__init__")
+    new, _ = _top_level(body, "__new__")
+    where = f"{target.module}.{target.owner.name} {WHERE[side]}"
+    plain_bases = all(isinstance(base, ast.Name) and base.id == "object" for base in target.owner.bases)
+    if new is not None or (init is None and not plain_bases):
+        raise Inapplicable(f"{name}: G6 cannot build a receiver of {where}: it needs the class's own __init__ and no "
+                           "own __new__ (an inherited constructor is not read)")
+    if init is None:
+        signature = inspect.Signature()
+    elif (not isinstance(init, ast.FunctionDef) or init.decorator_list
+          or not (init.args.posonlyargs or init.args.args)):
+        raise Inapplicable(f"{name}: G6 cannot build a receiver of {where}: its __init__ is not an ordinary method")
+    else:
+        signature = _parameters(init, skip_first=True)
+    _arguments(f"{target.module}.{target.owner.name}", signature, receiver.args, receiver.kwargs, "receiver")
+    return {"args": receiver.args, "kwargs": receiver.kwargs}
+
+
 def _error_target(tree: Tree, name: str, side: str) -> Target:
     if "." not in name:
         return Target("", name, kind="builtin")
@@ -723,6 +816,8 @@ def _signature(dotted: str, target: Target) -> tuple[inspect.Signature | None, s
     if isinstance(node, ast.AsyncFunctionDef):
         raise Inapplicable(f"{dotted} is an asynchronous function: a template calls it synchronously")
     try:
+        if target.kind in METHOD_KINDS:   # its one decorator, if any, was read by resolve_callable
+            return _parameters(node, skip_first=target.kind != "staticmethod"), ""
         if isinstance(node, ast.FunctionDef):
             if node.decorator_list:
                 return None, "a decorated function"
@@ -771,11 +866,12 @@ def _side(one: TemplateInstance) -> str:
 def _located(target: Target) -> list[str]:
     """A name as example.v1's check loads it: its spec, and for a module's name the file of the tree it resolved to,
     which the module the check's import returns must be (``_load``'s origin rule)."""
-    return [*target.spec(), target.file] if target.kind == "module" else target.spec()
+    return [*target.spec(), target.file] if target.kind in ("module", *METHOD_KINDS) else target.spec()
 
 
 def _example(tree: Tree, b: ExampleBindings, side: str) -> Applied:
-    target = resolve(tree, b.function, side)
+    target = resolve_callable(tree, b.function, side)
+    receiver = receiver_data(target, b.receiver, side)
     notes = _checked(b.function, target, [(case.args, case.kwargs, f"case {index}")
                                           for index, case in enumerate(b.cases)])
     cases = []
@@ -789,7 +885,8 @@ def _example(tree: Tree, b: ExampleBindings, side: str) -> Applied:
             entry.update(expect="returns", value=case.returns)
         cases.append(entry)
     roots = {'import_roots': [*(root.rstrip('/') or '.' for root in tree.roots), '.', 'src']} if tree.roots else {}
-    return Applied({"function": _located(target), "cases": cases, **roots}, notes)
+    return Applied({"function": _located(target), "cases": cases, **roots,
+                    **({"receiver": receiver} if receiver is not None else {})}, notes)
 
 
 def _relation(tree: Tree, b: RelationBindings, side: str) -> Applied:
@@ -816,11 +913,13 @@ def _access(tree: Tree, b: AccessBindings, side: str) -> Applied:
 
 
 def _differential(tree: Tree, b: DifferentialBindings, side: str) -> Applied:
-    target = resolve(tree, b.function, side)
+    target = resolve_callable(tree, b.function, side)
+    receiver = receiver_data(target, b.receiver, side)
     notes = _checked(b.function, target, [(call.args, call.kwargs, f"call {index}")
                                           for index, call in enumerate(b.calls)])
     return Applied({"function": target.spec(), "mode": b.mode,
-                    "calls": [{"args": call.args, "kwargs": call.kwargs} for call in b.calls]}, notes)
+                    "calls": [{"args": call.args, "kwargs": call.kwargs} for call in b.calls],
+                    **({"receiver": receiver} if receiver is not None else {})}, notes)
 
 
 def _replayable(node, sorts: dict[str, str], name: str, used: set[str], depth: int = 1):
@@ -1037,7 +1136,9 @@ def _bounded(value):
 
 def _outcome(call):
     try:
-        function = _load(BINDINGS["function"])
+        spec = BINDINGS["function"]
+        function = _load(spec) if spec[0] == "module" else bind_member(
+            importlib.import_module(spec[1]), spec, BINDINGS.get("receiver"))()
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
             raise
@@ -1276,6 +1377,16 @@ def _fail(failures, raised):
         pytest.fail("\\n".join([summary] + raised[:5]))
 """
 
+#: Lead ruling R2: an ordinary differential check loads its entry point as the 0.4.0 text did; the method dispatch is
+#: only in the text a method-bound instance compiles from.
+_ORDINARY_DIFFERENTIAL = _DIFFERENTIAL.replace(
+    '        spec = BINDINGS["function"]\n'
+    '        function = _load(spec) if spec[0] == "module" else bind_member(\n'
+    '            importlib.import_module(spec[1]), spec, BINDINGS.get("receiver"))()\n',
+    '        function = _load(BINDINGS["function"])\n', 1)
+assert _ORDINARY_DIFFERENTIAL != _DIFFERENTIAL
+
+
 def _text(ident: str, body: str) -> str:
     """A template's fixed text: the header, its id, the shared helpers, the slot for the bindings, and its body."""
     header, common = _LEGACY_HEADER, _LEGACY_COMMON
@@ -1295,7 +1406,9 @@ def compile_text(definition: TemplateDefinition, data: dict) -> str:
     literal = ascii(data)
     if ast.literal_eval(literal) != data:
         raise ValueError("the bindings do not read back as the same literal")
-    return definition.text.replace(SLOT, literal)
+    function = data.get("function")
+    method = type(function) is list and function[:1] != [] and function[0] in METHOD_KINDS
+    return (definition.method_text if method and definition.method_text else definition.text).replace(SLOT, literal)
 
 
 # --- the registry ---------------------------------------------------------------------------------------------------------
@@ -1316,6 +1429,9 @@ class TemplateDefinition:
     #: Whether its check is compiled from what a model checker finds (``g6.harness.verification_formal``), not from the
     #: instance's bindings alone.
     formal: bool = False
+    #: The fixed text a method-bound instance compiles from (``compile_text``), with the method binder and its dispatch;
+    #: "" where the template binds no method. Never part of an ordinary instance's text or identity (lead ruling R2).
+    method_text: str = ""
 
     @property
     def text_sha256(self) -> str:
@@ -1331,7 +1447,7 @@ TEMPLATES: dict[str, TemplateDefinition] = {definition.id: definition for defini
         (_CALLED, "a result is compared as JSON writes it (so 2 and 2.0 differ, and a tuple reads as a list); a "
                   "result JSON cannot write matches no stated result",
          "an error matches when the exception raised is an instance of the type named"),
-        _example, example_text(SLOT)),
+        _example, example_text(SLOT), method_text=example_text(SLOT, method=True)),
     TemplateDefinition(
         "relation.v1", REQUIREMENT_SATISFACTION,
         "a metamorphic relation holds on the caller's inputs: round trip, idempotence, invariance under a named "
@@ -1365,7 +1481,8 @@ TEMPLATES: dict[str, TemplateDefinition] = {definition.id: definition for defini
          "runs is unstable, and never a difference",
          "a difference is a counterexample when the instance's intent is preserve, and a question when it is change; "
          "a difference Z3 finds at a value the caller did not declare is a question"),
-        _differential, _text("differential.v1", _DIFFERENTIAL)),
+        _differential, _text("differential.v1", _ORDINARY_DIFFERENTIAL),
+        method_text=_text("differential.v1", "\n\n" + inspect.getsource(bind_member) + _DIFFERENTIAL)),
     TemplateDefinition(
         "forbidden_dependency.v1", SAFETY_STRUCTURAL, "the patch adds no import that breaks a declared layer rule",
         ForbiddenBindings,
@@ -1490,11 +1607,12 @@ def _refused_bindings(where: str, template: str, bindings: Any, exc: ValidationE
     return BindingsRefused(message + ("; " + "; ".join(named) if named else ""), bindings_help(template, bindings))
 
 
-def template_instances(value, requirement_ids) -> list[TemplateInstance]:
+def template_instances(value, requirement_ids, *, _proposer: bool = False) -> list[TemplateInstance]:
     """``value`` as the review's template instances, or a ``ValueError`` that names the instance and what is wrong:
     each names a template of ``TEMPLATES`` and a requirement of the review (``requirement_ids``), declares an intent the
     template takes, and holds bindings that are JSON data its bindings model accepts. A request's instance cannot set
-    ``provenance``; a ``TemplateInstance`` built by G6's own code keeps its own."""
+    ``provenance``; a ``TemplateInstance`` built by G6's own code keeps its own. ``_proposer`` is set only by G6's own
+    proposer after it assigns its own ids, never from a request."""
     from g6.core.external_data import PlainTextLimit, plain_text
     if not isinstance(value, (list, tuple)):
         raise ValueError("template_instances must be a list of {id, template, requirement_id, intent, bindings}")
@@ -1526,8 +1644,8 @@ def template_instances(value, requirement_ids) -> list[TemplateInstance]:
         definition = REGISTRY.get(one.template)
         if definition is None:
             raise ValueError(f"{where}: template must be one of {', '.join(sorted(REGISTRY))}")
-        if vs.reserved_id(one.id):
-            raise ValueError(f"{where}: {vs.RESERVED_ID}")
+        if vs.reserved_id(one.id, _proposer=_proposer):
+            raise ValueError(f"{where}: {vs.reserved_message(one.id)}")
         if one.intent not in definition.intents:
             raise ValueError(f"{where}: {one.template} checks that behaviour is kept: its intent is preserve")
         problem = literal_problem(one.bindings)

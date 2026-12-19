@@ -36,10 +36,10 @@ NOT_A_CONTROL = ("HEURISTIC_REVIEW", "NO_DISCRIMINATING_EVIDENCE")
 
 def _semantic(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str], dict]) -> list[str]:
     """What is wrong with one entry's references, given the entries before it."""
-    standards = {b.get("standard_sha256") for (k, _), b in seen.items() if k == "standard"}
-    vaults = {b.get("digest") for (k, _), b in seen.items() if k == "vault"}
     found: list[str] = []
     try:
+        standards = {b.get("standard_sha256") for (k, _), b in seen.items() if k == "standard"}
+        vaults = {b.get("digest") for (k, _), b in seen.items() if k == "vault"}
         if kind == "standard":
             StandardRef.from_dict(body)
         elif kind == "evidence":

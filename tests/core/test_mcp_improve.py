@@ -6,6 +6,8 @@ The first groups stand in for the process start and fake nothing else; the last 
 the only model anywhere here, and no test reaches a provider."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import asyncio
 import builtins
 import json
@@ -431,6 +433,7 @@ def test_the_runner_is_detached_so_it_outlives_the_session(rig, monkeypatch):
         return Finished()
 
     monkeypatch.undo()                                                  # the real _spawn
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(subprocess, "Popen", popen)
     improve._spawn(rig.root, {})
     assert seen["argv"][1:4] == ["-I", "-B", "-X"] and seen["argv"][4].startswith("pycache_prefix=")
@@ -443,6 +446,8 @@ def test_the_runner_is_detached_so_it_outlives_the_session(rig, monkeypatch):
         assert seen["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         assert seen["start_new_session"] is True
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def _pin(rig: Rig, python) -> None:
@@ -459,6 +464,7 @@ def test_a_pinned_python_runs_the_runner_isolated_so_no_working_tree_can_come_fi
         return Finished()
 
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(subprocess, "Popen", popen)
     pinned = tmp_path / "python.exe"
     pinned.write_bytes(b"")
@@ -467,6 +473,8 @@ def test_a_pinned_python_runs_the_runner_isolated_so_no_working_tree_can_come_fi
     assert argv[:4] == [str(pinned), "-I", "-B", "-X"] and argv[4].startswith("pycache_prefix=")
     assert argv[5:7] == ["-c", improve._BOOTSTRAP] and json.loads(argv[7]) == []
     assert argv[8:] == ["-m", "g6.metaharness.loop", "run", str(rig.root)]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_the_dialog_names_a_pinned_python_and_what_having_none_means(rig, tmp_path):
@@ -655,7 +663,10 @@ def test_a_stop_arriving_while_a_start_is_recorded_wins_over_it(rig, monkeypatch
     assert rig.spawned == [] and _code(got) == "G6_E_LOOP_START_STOPPED" and got["completion_state"] == "blocked-escalated"
     assert stopped[0]["stopped"] is True and "the owner changed their mind" in stop_reason(rig.root)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert not CycleLog(rig.root / CYCLE_LOG).start_in_force()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_stop_arriving_just_after_a_start_read_an_old_stop_still_wins(rig, monkeypatch):
@@ -693,7 +704,10 @@ def test_a_stop_file_written_by_hand_during_a_start_survives_it(rig, monkeypatch
     got = improve.start(rig.root, "Ada")
     assert rig.spawned == [] and _code(got) == "G6_E_LOOP_START_STOPPED" and "by hand" in stop_reason(rig.root)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert not CycleLog(rig.root / CYCLE_LOG).start_in_force()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_stop_file_changed_by_hand_during_a_start_survives_it(rig, monkeypatch):
@@ -751,7 +765,10 @@ def test_a_stop_count_that_cannot_be_read_refuses_the_start(rig, monkeypatch):
     assert isinstance(offered, dict) and _code(offered) == "G6_E_LOOP_STOP_UNREADABLE"
     assert rig.spawned == [] and _code(got) == "G6_E_LOOP_STOP_UNREADABLE" and got["completion_state"] == "blocked-escalated"
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert CycleLog(rig.root / CYCLE_LOG).started() is None
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_stop_that_cannot_be_counted_is_no_stop_lost_so_a_read_only_count_refuses_nothing(rig, monkeypatch):
@@ -779,7 +796,10 @@ def test_a_count_that_breaks_after_the_check_is_never_recorded_as_what_a_start_s
     got = improve.start(rig.root, "Ada")
     assert rig.spawned == [] and got["completion_state"] == "blocked-escalated"
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert CycleLog(rig.root / CYCLE_LOG).started() is None
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_count_that_breaks_during_the_start_stops_it_and_keeps_the_stop(rig, monkeypatch):
@@ -821,7 +841,10 @@ def test_a_stop_that_cannot_add_to_the_count_during_a_start_survives_it(rig, mon
     assert stopped[0]["stopped"] is True and rig.spawned == [] and _code(got) == "G6_E_LOOP_START_STOPPED"
     assert (rig.root / "STOP").is_file() and stop_reason(rig.root)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert not CycleLog(rig.root / CYCLE_LOG).start_in_force()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_stop_with_no_count_to_write_to_still_stops_and_says_so(rig):
@@ -1106,8 +1129,11 @@ def test_a_real_runner_that_cannot_open_its_folder_ends_and_says_why(rig, monkey
     declares no ``LOOP``, so it ends at once and leaves word."""
     rig.enrol()
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setenv("PYTHONPATH", str(Path(improve.__file__).resolve().parents[2]))
     monkeypatch.setattr(improve, "START_WAIT", 120.0)
     got = improve.start(rig.root, "Ada")
     assert _code(got) == "G6_E_LOOP_START_FAILED" and "must define LOOP" in got["message"]
     assert (rig.root / improve.RUNNER_LOG).is_file() and got["running"] is False
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

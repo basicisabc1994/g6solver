@@ -11,7 +11,7 @@ import pytest
 
 from g6.core import component_process
 from g6.harness import patch_report, patch_review, standard_publication
-from g6.mcp import behaviour, review_reply
+from g6.mcp import behaviour, review_reply, review_standard
 from tests.repair_question5 import renderer_68ca0eb
 from tests.repair_question5.test_rendering_differential import _without_card, strings
 from tests.repair_question6 import review_entry_68ca0eb, reviewed_68ca0eb, tool_68ca0eb, transport_68ca0eb
@@ -61,9 +61,16 @@ def assert_inventory(source, expected, only=None):
 
 def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
+    # LEAD NOTE 2026-12-09 (w2b-p2, ruling 4): reply_paths.json names one more branch of review_reply.compact,
+    # "if 'mode_route' in assessment" = compact reply with mode_route, only when a policy source is mounted.
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 3): reply_paths.json names one more branch of
+    # patch_review._reply, "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None"
+    # = a mode_route reply with no mode result (the route warning when no invocation link was proven).
     inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
-        only = ({'reviewed', 'bound'} if path.endswith('/behaviour.py') else
+        # LEAD NOTE 2026-12-06: 340653ba reviewed and bound moved, unchanged, from mcp/behaviour.py to
+        # mcp/review_standard.py (limit-import-contract-stop-review); reply_paths.json keys their paths there
+        only = ({'reviewed', 'bound'} if path.endswith('/review_standard.py') else
                 {'g6_review_patch'} if path.endswith('/__init__.py') else None)
         source = (root / path).read_text(encoding='utf-8')
         assert_inventory(source, expected, only)
@@ -79,11 +86,30 @@ def test_every_return_path_is_named_and_an_unnamed_branch_fails():
                 assert_inventory(ast.unparse(tree), expected, only)
 
 
+def test_none_requirements_reaches_repository_validation_as_an_empty_standard(monkeypatch):
+    """None selects the intent lane; it is no longer a requirements type error."""
+    seen = []
+    original = patch_review._inputs
+
+    def inputs(*args, **kwargs):
+        seen.append(args[5])
+        return original(*args, **kwargs)
+
+    def repository(root):
+        raise patch_review.repo_tests.RepoRefused('G6_E_INPUT_VALIDATION', 'synthetic repository boundary')
+
+    monkeypatch.setattr(patch_review, '_inputs', inputs)
+    monkeypatch.setattr(patch_review.repo_tests, 'checked_repo', repository)
+    reply = patch_review.review_patch('unused', task='ordinary task', requirements=None)
+    assert seen == [[]]
+    assert 'synthetic repository boundary' in reply['warning_card']['message']
+
+
 # All admission families in _inputs, plus the confirmed-standard validation before it.
 INVALID = {
     'task': {'task': ''}, 'claim': {'claim': None}, 'tests': {'tests': [1]},
     'sources': {'sources': {'x': 1}}, 'timeout': {'timeout_s': True},
-    'requirements-type': {'requirements': None},
+    'requirements-type': {'requirements': 1},
     'g6-owned-field': {'requirements': [{'id': 'R', 'text': 'x', 'checks': [], 'provenance': 'x'}]},
     'requirement-schema': {'requirements': [{'id': 'R'}]},
     'duplicate-id': {'requirements': [{'id': 'R', 'text': 'x', 'checks': []}] * 2},
@@ -141,7 +167,9 @@ def test_every_review_return_keeps_historical_text(monkeypatch, text, branch):
 @pytest.mark.parametrize('text', TEXTS)
 @pytest.mark.parametrize('branch', ['unreadable', 'superseded', 'normal', 'unbound'])
 def test_queued_review_branches_keep_historical_text(monkeypatch, text, branch):
-    monkeypatch.setattr(behaviour, 'identity_of', lambda *a: None)
+    # behaviour.reviewed is review_standard.reviewed (since 0.5.0), which looks its helpers up there: the stand-ins
+    # and the frozen copy's names are that module's
+    monkeypatch.setattr(review_standard, 'identity_of', lambda *a: None)
     def enforced(*a):
         if branch == 'unreadable':
             raise behaviour.qs.StoreUnreadable(Path('store.json'), text)
@@ -150,11 +178,11 @@ def test_queued_review_branches_keep_historical_text(monkeypatch, text, branch):
             exc.args = (text,)
             raise exc
         return None
-    monkeypatch.setattr(behaviour, 'enforced', enforced)
+    monkeypatch.setattr(review_standard, 'enforced', enforced)
     def review(*a, **k):
         return {'assessment': {'report': text}} if branch == 'normal' else {'error': text}
     same(behaviour.reviewed(review, 'unused', 'task'),
-         frozen(reviewed_68ca0eb.reviewed, behaviour)(review, 'unused', 'task'))
+         frozen(reviewed_68ca0eb.reviewed, review_standard)(review, 'unused', 'task'))
 
 
 @pytest.mark.parametrize('text', TEXTS)
@@ -196,9 +224,12 @@ def test_report_error_return_and_all_outcome_renderers(tmp_path, monkeypatch, te
         one.update(outcome=outcome, summary=text, unknowns=[text], next_actions=[text])
         # x-touched's complete named ledger now belongs to the renderer, derived from the fields too.
         rendered = patch_report.safe_render(one)
+        # LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line (the recorded run gives no loading record)
+        # now comes from scope.selection_audit, which the planted unknowns no longer replace, so it stays listed.
         selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                     "safety ceiling 10000 files to bound process overhead):\n"
-                    "- `test_calc.py (imports distance 1, names)`")
+                    "- `test_calc.py (imports distance 1, names)`\n"
+                    "- `test_calc.py: changed-code loading unknown; not counted`")
         assert rendered.endswith(selected)
         # rc030-card: the frozen renderer predates the card block and the unlabelled-finding suffix.
         same(_without_card(rendered.removesuffix(selected)), renderer_68ca0eb.safe_render(one))
@@ -285,11 +316,15 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
     root = repo(tmp_path)
     stated(monkeypatch)
     captured = []
+    captured_audits = []
+    captured_questions = []
     original = patch_review._reply
     def capture(*a, **k):
         bound = inspect.signature(original).bind(*a, **k)
         bound.apply_defaults()
         captured.append(bound)
+        captured_audits.append(copy.deepcopy(patch_review._SELECTION_AUDIT.get()))
+        captured_questions.append(patch_review._QUESTION_INSTANCES.get())
         return original(*a, **k)
     monkeypatch.setattr(patch_review, '_reply', capture)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
@@ -307,22 +342,44 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             follow_ups=[text], first_action=text)
         for req in bound.arguments['evaluated']:
             req.update(text=text, reason=text, suggested_test=text)
-        actual = original(*bound.args, **bound.kwargs)
+        # The merged producer carries the audit beside its historical signature.
+        # Replay that input too; retain the exact audit and every text-leaf assertion below.
+        audit = copy.deepcopy(captured_audits[-1])
+        questions = captured_questions[-1]
+        audit_token = patch_review._SELECTION_AUDIT.set(audit)
+        question_token = patch_review._QUESTION_INSTANCES.set(questions)
+        try:
+            actual = original(*bound.args, **bound.kwargs)
+        finally:
+            patch_review._QUESTION_INSTANCES.reset(question_token)
+            patch_review._SELECTION_AUDIT.reset(audit_token)
         with monkeypatch.context() as old:
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
+            # Like the selection audit, owned questions travel in call context.
+            # This review has none; the frozen producer has no advisory observer.
+            assert not questions
             historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
             # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None
+            # LEAD NOTE 2026-12-06: 63c7bd43's selection audit remains an additive builder input,
+            # now carried in call context. The frozen producer has none; its value is asserted below.
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)
         assert actual["assessment"]["completion"].pop("follow_up") == []  # W5-2 additive field only.
+        loading = "test_calc.py: changed-code loading unknown; not counted"   # the recorded run gives no loading record
+        # LEAD NOTE 2026-12-06: 63c7bd43 the additive field only, pinned to its exact value before the compare.
+        assert actual["assessment"]["scope"].pop("selection_audit") == audit == [
+            {"kind": "loading_unknown", "line": loading}]
         # x-touched adds a complete, named ledger; assert it before comparing every historical text leaf.
+        # LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line now comes from scope.selection_audit, which
+        # the planted unknowns no longer replace, so it stays listed.
         selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                     "safety ceiling 10000 files to bound process overhead):\n"
-                    "- `test_calc.py (imports distance 1, names)`")
+                    "- `test_calc.py (imports distance 1, names)`\n"
+                    f"- `{loading}`")
         assert actual["assessment"]["report"].endswith(selected)
         actual["assessment"]["report"] = actual["assessment"]["report"].removesuffix(selected)
         # rc030-card: the frozen producer predates the card field and the card block in the report.

@@ -3,6 +3,7 @@
 
 Self-contained (importlib mode). Every test uses tmp_path and sets G6_HOME to a folder inside it.
 """
+from tests.host_guard import restore_host_guard  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
 import base64
 import hashlib
 import os
@@ -101,6 +102,7 @@ def test_n1_a_folder_holding_subfolders_is_listed_once(scope, monkeypatch):
     seen = counted_listings(monkeypatch)
     found = mm.snapshot(scope)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     assert found.status == 'valid' and len(found.files) == count      # control: the walk itself is right
     checks = seen[key(scope.home / 'evidence' / 'checks')]
     print('evidence/checks listed', checks, 'times; home listed', seen[key(scope.home)], 'times;',
@@ -114,6 +116,7 @@ def test_n1_control_a_folder_of_files_is_listed_once(scope, monkeypatch):
     seen = counted_listings(monkeypatch)
     found = mm.snapshot(scope)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     assert found.status == 'valid' and len(found.files) == 40
     assert seen[key(scope.home / 'evidence' / 'checks')] == 1
 

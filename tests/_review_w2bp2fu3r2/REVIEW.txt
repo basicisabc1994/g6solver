@@ -1,0 +1,289 @@
+1. VERDICT
+
+Changes requested at 809b1dc2 against ba23ca7b. Three reproduced defects:
+F1, incoherent invocation links commit void fast meters; F2, direct Review
+construction loses the past-history baseline; F3, accepted legacy rows can
+crash the effective reader instead of returning its unreadable status.
+L1 is a separately reproduced limitation of the inventory test's guarantee.
+
+Final reviewer-written tests: 20 failed, 44 passed at the head (64 nodes).
+The failures comprise F1's 12 nodes, F2's two, F3's three and L1's three.
+No reviewer-written node was stopped by the sandbox or its timeout.
+The 10 additional non-True PROVISIONAL tests pass at the head and fail at
+both earlier revisions; these are positive repair evidence, not findings.
+
+The named-revision runner archives production and checks its import location.
+All generated homes, temporary state, archives and logs are under this review
+folder. Each test, including fixtures, has a 90-second process watchdog;
+restart subprocesses also have a 30-second bound. The runner has a 1200-second
+outer bound. No commits, network, provider/model calls or production edits.
+Python probes use control.reviewing or the exported Review class; MCP probes
+use production review_reply.review. Evaluation and measured feature inputs
+are scripted by the inherited rig. Disk persistence, routing, snapshots,
+annotations and effective readings use archived production. This is not a
+claim about connected MCP transport or a model-backed assessment.
+
+2. FINDINGS
+
+F1 [must-close, high] The commit reader accepts a different invocation's link,
+or a link whose mode target is missing or slow, as proof a fast meter survived.
+
+Representative node:
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_unrelated_link_cannot_commit_a_stopped_fast_review[discard-refused-copied-invocation-mcp]
+
+Also all combinations of failure={stop,discard-refused},
+link_kind={copied-invocation,missing-mode,slow-mode}, door={python,mcp}.
+
+Failure: test_adversarial.py:111, the disjointness assertion after the fresh
+Python process returns its effective event ids:
+  a different invocation's copied/missing/slow mode link resurrected a stopped fast meter
+
+Cause: src/g6/harness/session_frame.py:403-407. A review_invoked need only
+reference a review snapshot with the same session. The reader checks neither
+the snapshot/link invocation agreement nor the existence, attribution or mode
+of mode_event. It then commits every snapshot of that session/meter id (:413).
+The production typed writer validates field shapes, not these reference
+relationships (workflow/typed_writer.py:217-225, :319-322).
+
+The probe first completes a genuine review. It then opens a different fast
+review under a new real entry and either stops before its invocation append,
+or appends a second real mode at its opening snapshot and refuses only its
+DISCARDED annotations. The latter path has a durable PROVISIONAL, a live
+slow/not_recorded reply, record_error, and no own link. Before the extra link,
+the real effective reader correctly excludes its fast snapshots.
+
+The only subsequent change is a new, schema-valid production append of
+review_invoked, naming that void review's opening snapshot. In the copied
+case it retains the earlier review's invocation and mode ids. In the missing
+and slow cases it uses the target's correct invocation id, isolating the bad
+mode reference: either a nonexistent digest or the earlier real slow mode.
+The append reports written. A fresh process then returns both of the void
+review's fast snapshots as effective. No chain bytes, hashes or readers are
+forged. A valid link to the other review's actual budget remains legitimate;
+the defect is accepting its mismatched references as this review's commit.
+
+This is a defect in the specified forged/copied-link case and the fixed
+not-discarded principle. The simple same-session predicate follows the literal
+mechanism in design 2, but is insufficient for that stronger principle and
+design 1's one-invocation identity. Tighten proof using existing relationships;
+this reproduction does not require a new persisted identity or MCP tool.
+It does not claim detection of a fully coherent forged history, nor an actual
+second request, process spend, or existing allowance consumer summing meters.
+It is not R3: the conflict is observed before the final read; the later row is
+an incoherent commit reference, not a decision arriving after that read.
+
+ba23ca7b: not applicable, skipped because this reader does not exist.
+a96b594a: not applicable for the same reason. No false "base passes" claim.
+
+F2 [must-close, medium] Direct Review construction treats completed history
+under the same entry as fresh conflict and rejects its sole new decision.
+
+Nodes:
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_direct_review_preserves_past_record_window[trained]
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_direct_review_preserves_past_record_window[cold]
+
+Failure: test_adversarial.py:182:
+  a completed past review was counted as a fresh conflicting decision
+The second review is slow, with no acknowledged mode/link, although exactly
+one mode_selected is new and it has a fresh competence event.
+
+Cause: src/g6/harness/session_frame.py:457 sets the default direct constructor's
+baseline to an empty frozenset, ignoring all returned history. The older
+same-entry mode is consequently counted by trained_route._fresh_mode (:211)
+and the current write cannot be acknowledged. Frame.open_review passes its
+preconstruction baseline (:825-835), so normal frame-based sequential reviews
+do not have this regression.
+
+Both reviews use the exported Review class, real frame entry, production
+feature routing and disk writer. No forged acknowledgement or fault injection
+is involved. This class is in session_frame.__all__ and is also instantiated
+directly by existing lane tests (test_w2b_p2_repair1.py:66). The new constructor
+default deliberately fails conservatively, but direct construction was not a
+declared exception to the positive one-own-decision or past-record rulings.
+The scope of this finding is that direct Python construction under an entry;
+it is not a failure of the normal MCP Frame.open_review path.
+
+ba23ca7b: PASS, both nodes.
+a96b594a: FAIL, both nodes, at the same final mode/link assertion.
+This regression was introduced by repair 2, before its completion.
+
+F3 [must-close, medium] A legacy event accepted by ProjectRecord can make the
+new reader raise TypeError instead of returning no snapshots and a status.
+
+Nodes:
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_legacy_unhashable_record_returns_unreadable_status[meter_id]
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_legacy_unhashable_record_returns_unreadable_status[budget_event]
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_legacy_unhashable_record_returns_unreadable_status[target]
+
+Failure: test_adversarial.py:165 calls the reader; it raises
+  TypeError: unhashable type: 'list'
+before the expected empty-result/unreadable-status assertion at :166.
+
+Causes respectively: src/g6/harness/session_frame.py:413, :403 and :397.
+Only tuple acquisition is inside its fail-closed try (:389-393); semantic
+interpretation and hash-key construction are outside it. Legacy Events have
+no w_version and may legally hold small lists (workflow/record.py:132-145,
+:196-217). ProjectRecord therefore accepts and reads the probe's legacy row
+with meter_id=[], budget_event=[] or a DISCARDED annotation's target=[].
+
+Each probe starts with a genuine linked fast review, appends only that legacy
+row through the production record API, then constructs a fresh ProjectRecord.
+No truncated ledger or stubbed reader is needed. The run/annotation chain is
+storage-readable; the error is the new semantic reader's handling of an
+unusable legacy field. It should fail closed with its existing status (or
+conservatively reject the row), rather than escape as an ordinary exception.
+This demonstrates an accounting-reader failure, not fast promotion or spend.
+
+ba23ca7b: not applicable; reader absent, all three skipped.
+a96b594a: not applicable; reader absent, all three skipped.
+
+L1 [limit, test guarantee] The raw-reader inventory misses ordinary indirect
+reads and a module-level comprehension.
+
+Nodes:
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_inventory_recognizes_indirect_and_module_readers[alias]
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_inventory_recognizes_indirect_and_module_readers[getattr-split-literal]
+tests/_review_w2bp2fu3r2/test_adversarial.py::test_inventory_recognizes_indirect_and_module_readers[module-comprehension]
+
+Failure: test_adversarial.py:195:
+  raw snapshot reader bypassed the promised inventory
+The actual repair test's reader_sites(source) returns the empty set.
+
+Cause: tests/harness/test_w2b_p2_fu3_repair2c.py:264-268 searches only string
+constants inside FunctionDef/AsyncFunctionDef. A module constant referenced
+by name, getattr with a split kind literal, and top-level comprehension are
+all missed. These tests pass source to the exact scanner used by the full
+inventory; they do not add a production reader. Its hash-pinned exemptions
+do not address these misses in an unrelated/new module.
+
+ba23ca7b and a96b594a: not applicable, inventory helper absent; skipped.
+This is a reproduced limitation of the advertised future-reader gate, not a
+reproduced existing production consumer counting void meters. No separate
+production must-close finding is inferred from these synthetic source probes.
+
+3. ANSWERS TO (a)-(f)
+
+(a) The ordinary write-order safety is supported by the exercised cases.
+All 33 completion tests and all 28 repair2 tests pass, as do review 1's 28
+adversarial nodes. Ten new cases require literal True for PROVISIONAL:
+None, 1, a truthy string, an empty list and a dict all demote before a fast
+snapshot, at both doors. New controls preserve the identical SystemExit or
+asyncio cancellation object at five seams: before/after the provisional
+append, after the first fast snapshot, before the link, and during discard.
+After each, fresh-process readings exclude the fast meter. Existing completion
+tests cover KeyboardInterrupt, transient False/raising discard and all-write
+failure. F1 is the counterexample once a misbound link is appended later.
+No actual double spend or new later-review allowance was reproduced.
+
+(b) The function is pure in exercised production reads: repeated reads make
+no append/annotation calls and leave events and labels equal. Search of src/g6
+found no other production interpreter of review-scope budget snapshots.
+self_view._reduce reads only session snapshots (:370); typed_writer._limit
+selects an audit anchor, not fast execution ceilings. Evidence bundles and
+lifecycle/record-md exports remain raw history, as design 2 explicitly allows.
+No new doctor/report reducer of review meters was found. Live replies take
+Review.route; they do not sum persisted snapshots.
+
+Task/run/session and distinct meter-id isolation controls pass. Nonreview
+snapshot scopes are excluded. A DISCARDED anchor defeats a valid link. A
+different session's link is also rejected by the unchanged completion control.
+F1 shows the missing invocation/mode-reference validation within the otherwise
+correct task/run/session envelope. F3 shows the reader's error handling gap.
+L1 prevents claiming the scanner enforces all possible future readers.
+
+Copying the same session/meter_id into another snapshot makes it part of the
+same logical meter by the approved reader definition; the two diagnostic
+test_copied_meter_id_remains_the_same_logical_meter nodes pin that behavior.
+They are passing controls, not a separate finding or a claim of UUID collision
+in normal production. A preliminary stricter assertion was rejected because
+it would contradict the approved grouping by meter_id.
+
+The original full inventory test runs git ls-files. In these archive snapshots
+that enumerates zero src paths, so its passing node alone is not inventory
+evidence. The source search and direct scanner probes above are independent
+of that environment limitation. The supplied outside checkout run remains
+separate evidence; no source mutation was made to run the scanner here.
+
+(c) Frame-based construction-to-pre-link uniqueness and opening-budget failure
+checks pass the unchanged review1 and repair2 probes. Review1's acceptance
+file also passes all 64 nodes, covering competence-time decisions, legacy
+attribution, historical rows, and inherited contexts. The window opens before
+the constructor's store read and the failed-budget branch now checks currency.
+F2 is the direct-constructor false-conflict exception: exactly one own fresh
+decision need not link. No new two-decision link on the frame path was found.
+The excluded post-final-read R3 interval is not counted as a finding.
+
+(d) No regression of R2's no-field competence attribution was reproduced.
+The legacy attribution and past-competence rejection nodes in review1's
+acceptance suite pass. The completion's annotation-less memory-sink controls
+remain fast and linked without a PROVISIONAL label or record_error, at both
+doors. Such a sink cannot establish persisted effectiveness by labels alone:
+if its annotation chain cannot be read, the reader returns no meters and the
+unreadable status. Ordinary unlinked meters remain void. F3 concerns malformed
+legacy field types accepted by the record, rather than R2 decision ownership.
+
+(e) Nesting/new-entry ownership remains supported on the exercised frame
+paths: same-entry/entry-less nesting, sequential reviews, Jobs.copy_context
+and asyncio inherited children all pass. The past-record routing lane,
+including test_w2b_p2_fu2_repair3c2.py, passes. _record_invocation and the
+single-event attribution rules are unchanged by this range. F2 qualifies
+that result for exported direct construction with an existing entry.
+None of R3-R6 or the four named excluded nodes is reported as a defect.
+
+(f) Repair tests are useful but do not establish the stronger link-proof
+claim. The completion's synthetic reader test supplies a review_invoked with
+no mode_event at all, and never gives snapshots/links invocation ids; it
+therefore cannot detect F1. Its tested stop seams cover no subsequent copied
+link. Its inventory self-tests cover only literals inside functions. The
+real-record fixtures restore production persistence; the scripted evaluator
+is not proof about full assessment work or real MCP transport. New independent
+tests keep those boundaries explicit. The repair tests never exercise two
+direct, entry-owning constructor calls or malformed legacy hash keys.
+
+Regression evidence (overlapping runs, not additive node totals):
+- focused-head.txt: repair1, repair2, repair2c and both review1 files,
+  175 passed, zero failures/errors.
+- regression-prior.txt: all 20 earlier-review files named in
+  regression-files.txt, 904 passed, 28 skipped, four excluded nodes
+  deselected, four failures and 26 setup errors. The failures are the
+  two declared raises-prerequisite cases and two sandbox diagnostics below.
+- regression-lane.txt: all 24 files named in regression-files.txt,
+  1171 passed, 21 skipped, 34 real-binding setup errors, no test failure.
+No new behavioral regression in the executed old nodes was observed.
+This is not an all-green binding/integration or unrelated core/e2e claim.
+
+4. UNREPRODUCED SUSPICIONS
+
+No additional source-only suspicion is promoted to a finding. In particular,
+the raw snapshot/audit listings do not demonstrate a second charge or an
+existing allowance consumer summing void meters. No fully coherent forged
+history attack or actual normal-production meter-id collision is established.
+Local stop injections do not establish connected MCP cancellation behavior.
+
+5. TESTS THE SANDBOX STOPPED
+
+No reviewer-written test was sandbox-stopped or timed out.
+
+Prior diagnostics reached WinError 5 while production temporary git hooks
+directories were created/cleaned, then RepoRefused:
+- tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+- tests/_review_w2bp2fu2/test_sandbox.py::test_bind_setup_diagnostic
+
+26 nodes in tests/_review_w2bp2r1/test_consumer.py fail setup at :82 (no
+workflow binding). Another 34 in tests/harness/test_session_frame.py fail at
+the existing binding fixture :271. Exact nodes and traces remain in the two
+regression logs. These are not product findings from this review. Skips
+include prohibited commit-requiring fixtures and platform cases; the guard
+skips before a git commit or provider executable could run.
+
+REPRODUCTION
+
+python tests/_review_w2bp2fu3r2/run_review.py 809b1dc2 tests/_review_w2bp2fu3r2/test_adversarial.py tests/_review_w2bp2fu3r2/test_acceptance.py -q --tb=short
+python tests/_review_w2bp2fu3r2/run_review.py ba23ca7b tests/_review_w2bp2fu3r2/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu3r2/run_review.py a96b594a tests/_review_w2bp2fu3r2/test_adversarial.py -q --tb=short
+
+own-head.txt is the final 64-node run. own-base.txt has 10 failed, two
+passed and 20 skipped. own-intermediate.txt has 12 failed and 20 skipped.
+Skipped comparison nodes need APIs introduced only by the completion; they
+are not reported as passing comparisons. Logs redact workstation identities.
+Older result-* logs are exploratory runs, not the final evidence counts.

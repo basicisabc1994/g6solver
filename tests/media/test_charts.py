@@ -6,6 +6,8 @@ through its drawn axes and compared with the rows, so a misdrawn chart is refuse
 tighten; it is reachable over MCP; without Pillow a PNG says it is not installed."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import importlib.metadata
 import json
@@ -158,8 +160,11 @@ def test_a_refused_overwrite_leaves_the_file_it_would_have_replaced(monkeypatch:
     assert out["code"] == readback.CHART_MISMATCH and out["artifact"] is None, out.get("reason")
     assert path.read_bytes() == before and _media_files() == files
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     again = _invoke("bar", rows=SALES, x="month", y="sales", format=fmt, name=f"kept-{fmt}", overwrite=True, width=700)
     assert again["written"] == "replaced" and path.read_bytes() != before and _media_files() == files
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 @needs_pillow

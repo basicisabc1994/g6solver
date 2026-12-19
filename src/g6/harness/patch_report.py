@@ -386,7 +386,11 @@ def _findings(assessment: dict) -> list[list[str]]:
 
 
 def _missing(assessment: dict) -> list[list[str]]:
-    return [[f"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: "
+    from g6.harness.environment_failure import DETAIL
+
+    environment = [[f"- **Environment:** {DETAIL}; {code(r.get('detail', ''), 500)}"]
+                   for r in assessment.get("reasons", []) if r.get("code") == "environment"]
+    return environment + [[f"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: "
              f"{code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}"
              + _issuer(assessment, item.get("requirement"))]
             for item in (assessment.get("completion") or {}).get("not_established", [])]
@@ -737,8 +741,12 @@ def render(assessment: dict) -> str:
     ledger = [run["selection_detail"] for run in scope.get("checks_run", ()) if run.get("selection_detail")]
     ledger += [f"{item['check']}: not run ({item['reason']})" for item in scope.get("checks_skipped", ())
                if item.get("tier") == 2 and item.get("check") != "tests that touch the changed modules"]
-    ledger += [text for text in assessment.get("unknowns", ())
-               if "selected files did not load" in text or "loading unknown; not counted" in text]
+    # The selection audit's loading lines, by their kind in the review's own field (0.5.0). A review saved without the
+    # field (0.4.0 and earlier) is read as it was then: its unknowns, by the audit's wording.
+    audit = scope.get("selection_audit")
+    ledger += ([text for text in assessment.get("unknowns", ())
+                if "selected files did not load" in text or "loading unknown; not counted" in text] if audit is None
+               else [one["line"] for one in audit if one.get("kind") in ("not_loaded", "loading_unknown")])
     if ledger:
         from g6.workforce.repo_tests import MAX_DERIVED
 
@@ -1130,7 +1138,9 @@ def card(assessment: dict, loop: dict | None = None) -> dict:
                             "skipped": data.get("checks_skipped") if known else None,
                             "standing": list(assessment.get("not_checked") or [])},
             "needs_you": {"merge": True, "questions": data.get("questions") if known else None,
-                          "unknowns": data.get("unknowns") if known else None, "open_findings": open_count},
+                          "unknowns": data.get("unknowns") if known else None, "open_findings": open_count,
+                          **({"environment": True} if any(r.get("code") == "environment"
+                                                         for r in assessment.get("reasons", [])) else {})},
             "ending": data.get("ending") or ("open" if reproduced else "clean" if known and runs else "untested"),
             "justification": [{"event_id": e["event_id"], "kind": e["kind"], "sha256": evidence.digest(e)} for e in events]}
 
@@ -1138,9 +1148,12 @@ def card(assessment: dict, loop: dict | None = None) -> dict:
 def card_lines(value: dict) -> list[str]:
     """Render one card identically on every report route, with repository text inert."""
     checked = value["checked"]
+    from g6.harness.environment_failure import DETAIL
+
+    environment = " " + DETAIL + "." if value.get("needs_you", {}).get("environment") else ""
     if checked.get("unchecked"):
         return ["- **Checked:** nothing this turn. " + checked["reason"]
-                + (" Check identities are incomplete; omitted findings remain unresolved."
+                + environment + (" Check identities are incomplete; omitted findings remain unresolved."
                    if value.get("identities_incomplete") else "")]
     if checked.get("reason"):
         status = checked.get("record_status")
@@ -1151,7 +1164,7 @@ def card_lines(value: dict) -> list[str]:
         return ["- **Checked:** " + ("nothing this turn. " if checked.get("unchecked") else "not recorded. ") + checked["reason"],
                 "- **Caught:** not recorded.", "- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.",
                 "- **Not checked:** no event counts available; the standing list below.",
-                "- **Needs you:** merging. " + note]
+                "- **Needs you:** merging. " + note + environment]
     runs = checked["runs"]
     named = "; ".join(f"{r['count']} {r['what']} by {code(r['by'])} inside {code(r['isolation'])}" for r in runs)
     model = (" (" + checked["model_relation"] + "; it did not see the agent's reasoning)"
@@ -1185,7 +1198,7 @@ def card_lines(value: dict) -> list[str]:
             f"- **Not checked:** {count(missing['not_established'])} requirements not established; "
             f"{count(missing['skipped'])} runs skipped; the standing list below.",
             f"- **Needs you:** merging; {count(needs['questions'])} questions; {count(needs['unknowns'])} unknowns. "
-            f"Record events: {cited}."]
+            f"Record events: {cited}." + environment]
 
 
 def safe_render(assessment: dict) -> str:

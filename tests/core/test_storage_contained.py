@@ -9,6 +9,8 @@ resolved, and a hard link, which resolving never shows. Each escape is refused; 
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import os
 import shutil
 import subprocess
@@ -354,7 +356,10 @@ def test_a_network_or_device_form_is_read_as_the_system_reads_it(raw: str, syste
     monkeypatch.setattr(storage.os, "name", system)
     why = storage._elsewhere(raw)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert (why is not None) == (system == "nt" or raw.startswith("//")), (raw, system, why)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX names")

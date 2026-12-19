@@ -30,7 +30,9 @@ def repo(tmp_path, monkeypatch):
     folder = make_repo(tmp_path / "repo")
     (tmp_path / "s").mkdir()
     done = loop_state(1, done=True, ending="clean")
-    adapters.observe_loop(folder, TASK_TEXT, tmp_path / "s", done, Step("stop", "clean"), at=at(0))
+    returned = Step("stop", "clean")
+    returned.text = "synthetic returned report"  # ADAPTED: a report event is written only for a returned report.
+    adapters.observe_loop(folder, TASK_TEXT, tmp_path / "s", done, returned, at=at(0))
     return folder
 
 

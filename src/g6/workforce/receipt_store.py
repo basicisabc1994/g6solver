@@ -38,6 +38,12 @@ Coding outcome learning also retains ``g6.observation_receipt/1`` records for G6
 These bind its bootstrap, input observation and check text, and are never counted as passing stated pytest checks
 by ``counts_as_pass``. They only support reuse of proposed counterexamples, including observed differences.
 
+Evidence custody (``g6.workforce.custody_runs``, read by ``g6.evidence.custody``): a confined run's receipt also
+holds ``observed``, each check it ran with the SHA-256 of its code and its body's result, and the run's environment
+digest; a copied run G6 ran, and a confirmed check's run, keep the same as a ``g6.observed_run/1`` record, and G6's
+formal checker its decision as a ``g6.checker_run/1`` record. Those two schemas are custody only: ``check`` reads them
+as ``unknown`` unless custody asks (``_custody``), so they never count as a test receipt.
+
 A copied run's receipt has an empty ``base_commit``; its source binding is ``source_before``.
 Idempotent recording reads the whole receipt ledger on each record; not measured on a large store.
 
@@ -67,6 +73,8 @@ LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 SCHEMA = "g6.test_receipt/1"
 OBSERVATION_SCHEMA = 'g6.observation_receipt/1'
+#: Custody-only records (``g6.workforce.custody_runs``): never a test receipt, read only when custody asks.
+RUN_SCHEMA, CHECKER_SCHEMA = "g6.observed_run/1", "g6.checker_run/1"
 #: What a learning binding may add beside a receipt (``repo_tests._learning_binding``): ``readings`` is the live
 #: reader's result for each requested id, with its ``collection`` qualifier (a bare result string only in a binding
 #: written before qualifiers). Per-node ``test_outcomes`` belongs only to the receipt body, never a sidecar.
@@ -158,8 +166,9 @@ def _locked(path: Path, guard: Callable[[], object] | None = None) -> Iterator[N
 
 
 def _record(body: dict, *, learning: dict | None = None) -> str:
-    """Append ``body`` to the store and return its id. Private by convention: only ``repo_tests.run`` calls it, after
-    a confined run it watched. Raises ``OSError`` or ``ValueError`` (``g6.core.ledger.LedgerError``) when the receipt
+    """Append ``body`` to the store and return its id. Private by convention: only G6's own runners call it, after a
+    confined run they watched (``repo_tests.run``, and ``custody_runs`` for copies, confirmed checks and the formal
+    checker); readers tell the schemas apart before granting anything. Raises ``OSError`` or ``ValueError`` (``g6.core.ledger.LedgerError``) when the receipt
     cannot be written; a store whose chain does not check out takes nothing further.
     reads the whole receipt ledger on each record; not measured on a large store
     """
@@ -188,26 +197,34 @@ def _record(body: dict, *, learning: dict | None = None) -> str:
     return ident
 
 
-def check(receipt: str, *, artifact_digest: str, _observations: bool = False) -> tuple[str, dict | None]:
+def check(receipt: str, *, artifact_digest: str, _observations: bool = False,
+          _custody: bool = False) -> tuple[str, dict | None]:
     """``("matched", body)`` when the store holds a receipt with this id, in a chain that checks out, whose body still
     hashes to the id and whose run began on ``artifact_digest`` (its ``source_before``); ``("artifact_mismatch",
     None)`` when it holds such a receipt but ``artifact_digest`` is empty or another; ``("store_unreadable", None)``
     when the store is there but its chain does not check out (``RECOVERY``); ``("unknown", None)`` for anything else, a
-    missing store or an edited body included. Reads only: never raises, never writes."""
+    missing store or an edited body included, and a custody-only record unless ``_custody``. Reads only, never writes;
+    raises only an operator stop or unconfirmed cleanup (``LETS_THROUGH``)."""
     try:
         path = store_path()
         if not (isinstance(receipt, str) and receipt and path.is_file()):
             return UNKNOWN, None
         ledger = ChainLedger(path)   # opening the ledger checks its whole chain
+    except LETS_THROUGH:
+        raise
     except Exception:  # a store that cannot be read vouches for nothing
         return STORE_UNREADABLE, None
     try:
         body = ledger.get(KIND, receipt)
+    except LETS_THROUGH:
+        raise
     except Exception:
         return UNKNOWN, None
     if receipt_id(body) != receipt:
         return UNKNOWN, None
     if body.get('schema') == OBSERVATION_SCHEMA and not _observations:
+        return UNKNOWN, None
+    if body.get('schema') in (RUN_SCHEMA, CHECKER_SCHEMA) and not _custody:
         return UNKNOWN, None
     if not (isinstance(artifact_digest, str) and artifact_digest) or body.get("source_before") != artifact_digest:
         return ARTIFACT_MISMATCH, None
@@ -310,14 +327,16 @@ def _executable(python: str) -> dict:
 
 
 def _body(*, started_at: str, finished_at: str, before: dict, after: dict, base_commit: str, python: str,
-          requested: list[str], found: dict, ignored: dict[str, str] | None = None) -> dict:
+          requested: list[str], found: dict, ignored: dict[str, str] | None = None,
+          observed: dict | None = None) -> dict:
     """A receipt's body (schema ``g6.test_receipt/1``) for one confined run: ``before`` and ``after`` are the run's
     ``repo_tests.snapshot`` before and after it, digested as the patch review digests its ``artifact_digest``;
     ``found`` is the run's result; ``ignored`` the git-ignored Python files G6 did not judge, path to SHA-256
     (``repo_tests.Ignored.other``), bound here because the digest leaves them out. ``test_outcomes`` records every
     collected node's setup, call and teardown dispositions as G6 read them, including phases not run. ``repo_env``: each variable
     ``G6_REPO_ENV`` gave the tests, with the SHA-256 of its value, never the value; ``env_set_by_g6``: the variables G6
-    set itself (the folder Hypothesis keeps its database in)."""
+    set itself (the folder Hypothesis keeps its database in). ``observed``: the run's custody observation
+    (``custody_runs.observation``), kept beside the rest when there is one."""
     from g6 import __version__
     from g6.workforce.repo_tests import read_report
 
@@ -336,7 +355,8 @@ def _body(*, started_at: str, finished_at: str, before: dict, after: dict, base_
             "ignored_inputs": dict(sorted((ignored or {}).items())),
             "repo_env": dict(found.get("repo_env") or {}), "env_set_by_g6": list(found.get("env_set_by_g6") or []),
             "result": {key: found.get(key) for key in ("verdict", "passed", "failed", "not_passed", "total",
-                                                       "failed_ids", "completed", "degraded")}}
+                                                       "failed_ids", "completed", "degraded")},
+            **({"observed": observed} if observed is not None else {})}
 
 
 def counts_as_pass(body: dict) -> bool:
@@ -371,5 +391,6 @@ def _record_observation(root: Path, node: str, source, ran: dict) -> str:
     return _record(body)
 
 
-__all__ = ["ARTIFACT_MISMATCH", "KIND", "MATCHED", "RECOVERY", "SCHEMA", "STORE_UNREADABLE", "UNKNOWN", "check",
+__all__ = ["ARTIFACT_MISMATCH", "CHECKER_SCHEMA", "KIND", "MATCHED", "RECOVERY", "RUN_SCHEMA", "SCHEMA",
+           "STORE_UNREADABLE", "UNKNOWN", "check",
            "counts_as_pass", "lookup", "receipt_id", "store_path"]

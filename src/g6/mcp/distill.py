@@ -33,7 +33,7 @@ def _call(fn, *args, **kwargs) -> dict:
 
 def _owner_decision(fn, *args, short_transaction=True, **kwargs):
     """Capture the result before the short owner transaction's cleanup can fail."""
-    from g6.distill.ledger import PartialAuthorityWrite, failure_writer
+    from g6.distill.ledger import CommittedStepsRefusal, PartialAuthorityWrite, failure_writer
 
     class Refused(Exception):
         pass
@@ -51,6 +51,16 @@ def _owner_decision(fn, *args, short_transaction=True, **kwargs):
                 raise Refused
     except Refused:
         pass
+    except CommittedStepsRefusal as error:
+        # review-dfufu3r4#2: the activation committed and a later step failed with its write rolled back. The method
+        # changed by this request, so the person is answered with its decision and the steps it recorded.
+        if result is None:
+            result = error.decision
+        if not error.publication_committed or result is None:
+            raise
+        cleanup = {'publication_committed': True, 'durable_state': error.durable_state,
+                   'committed_steps': [{'kind': kind, 'id': ident} for kind, ident in error.committed_steps],
+                   'cleanup_note': 'Decision committed; a later step of this request failed and was rolled back.'}
     except PartialAuthorityWrite as error:
         if result is None:
             result = error.decision
@@ -83,7 +93,11 @@ def _envelope(fn):
 def register(server: Any, context_type: Any, jobs: Any, *, backend=None) -> None:
     from g6.core.consent_declarations import TOOLS
     from g6.mcp.distill_backend import Service
-    backend = Service(jobs=jobs) if backend is None else backend
+    if backend is None:
+        # g6-mcp's own construction: its research host is attached once the owner's research authority is on
+        from g6.core.storage import state_path
+        from g6.distill.host import research_host
+        backend = Service(jobs=jobs, host=lambda config: research_host(config, home=state_path()))
 
     def g6_failure_record(kind: str, family: str, case_json: str, note: str) -> dict:
         """Record a reported failure or request locally, as self-observed field data; never held-out evidence.

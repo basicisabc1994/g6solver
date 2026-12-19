@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-06",
+  "reason": "Proposed for lead review by the 0.5.0 integration (2026-12-06); not a lead ruling. Rebind the 7 routing digests that moved on claude/rc-0.5.0 as they stand after the 0.5.0 lane merges and integration items c (ee1c73ec) and b80fbd7f; review and select as they stand after the diagnose lane's merge (claude/050-diagnose at 556daa66), which extended this record rather than adding a second one. The last bind is 2f1be584 (2026-12-05, second). Attributed from the diffs since that bind, not by recomputing the old digests' inputs: discover: the families lane (merged 5e20a65a) changes g6_describe's description: a family name gives its members with call templates, a tool name its full description; every-route: the families lane (merged 5e20a65a) changes the g6 server's instructions (the lead, then the tool-family table and g6_describe); the root skill outside the route sections gains the envfail lane's environment line (merged 290c2371) and item c's tool-family section and grounding line (ee1c73ec); the installed routing.json gains the record and costs lanes' two entries; mission: the intent lane (merged 36e46274) changes g6_premortem's description: candidate behaviours, their origins, model_calls and the behaviour question; review: the intent lane (merged 36e46274) changes g6_review_patch's description: with requirements omitted and no intent, candidate behaviours run as proposals only; then the diagnose lane (556daa66) adds a check's competing explanations and assessment.explanations to that description and, in the skill's review section, g6_select with phase diagnose before a repair; rules: the costs lane (merged 82faca2d) adds op:graph_reasoning/cost to the route's members and one line to references/rules.md; select: the meaning lane (fdc79e00, merged c0d08b21) changes g6_select's description and its rerank default from \"lexical\" to \"auto\": rerank=\"model\" asks the person's model, once, to reorder the offered checked candidates; rerank=\"auto\" stays lexical for now; then the diagnose lane (556daa66) adds phase diagnose to g6_select's description: a proposed check with competing explanations, each predicting a different result. The meaning lane's rerank=\"model\" changes ruling S-1 (\"g6_select calls no model\"): the owner decides; workflow: the record lane (merged 40e3db55) adds mcp:g6/g6_record to the route's members, names it in the route's section and in references/workflow.md (b80fbd7f restores the baseline sentence there and names g6_record beside it). The other routes' digests, the development fixtures and the bars are unchanged. All 42 tasks were checked: all 17 expected calls name registered tools. Every task, budget, expected call, completion rule and bar is retained unchanged. No model session was run.",
+  "previous_pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "03783874797f81c24136f00ffa10b0d9feca118fe183b97588755bbd9760043f"
+  },
+  "pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "c61011a65442065a8c967cf643c48b59a308ac59e0fc89bd774403f66267f64c"
+  },
+  "retired": {
+    "tasks.json": "tasks.retired-03783874797f.json",
+    "frozen.json": "frozen.retired-f8f8c4df890c.json"
+  },
+  "routes": {
+    "discover": {
+      "before": "10818794641a4d57478480874515f031a29795764296ab9824d5524e065f8763",
+      "after": "488d6ef6d8015be471e1e3ae719201bdfb068dbb87766f3e2ccd9a5829a74f95"
+    },
+    "every-route": {
+      "before": "a8ae1ab77d0818885fd80ea28823cb8541f360a870e8459b70e71d506be03d38",
+      "after": "ed5be0fbd0a85967515d14bb6f9ebf9de9620d978a3497622679ef10c4908a78"
+    },
+    "mission": {
+      "before": "e0f1296a758e75e3deca555cf71f980077c1d169ec25d40a6338696f369bb400",
+      "after": "df2f2c27c771d27cd0b3e970fca93fdaec5a3728cdb30a1c09ef5e92f3313377"
+    },
+    "review": {
+      "before": "245d93cc0ee3c6b9a70c543165b753338bc5783ef91de2a16d4df89a4a138d99",
+      "after": "214a5cb6f4210858a07c61c9a4fa1ba1e7e95328dbd06476458b617518fa13d0"
+    },
+    "rules": {
+      "before": "701615705f3cf10070b83026b1e5586da2cd1006ac821a9fa5cfd55a508a258e",
+      "after": "afeb207b0fa474c42a03b46730d18d9db33ae087b6431f46f26efb344954da7d"
+    },
+    "select": {
+      "before": "44872cc956ba445c7320394b66b47630090d937c893a7fa07b24e590dc567457",
+      "after": "6d956f27785e15d99a3634f429994f31e21751ab85278b1d599b086123321be8"
+    },
+    "workflow": {
+      "before": "6fe65cdf0804fbf6b4a6c0ee8e9fb5bce301c4de1f3056e6acc94ce69e8a7523",
+      "after": "53ebef0bb87fc936f81ff30157a08f088ec236c8d478edfab1049c9be0cce2f0"
+    }
+  },
+  "tasks": "Every task, budget, expected call, completion rule and bar retained unchanged.",
+  "rulings": [
+    "Proposed for lead review; not a ruling until the lead or the owner accepts it.",
+    "Earlier amendments, including both of 2026-12-05, are history and unchanged.",
+    "Ruling S-1 (\"g6_select calls no model\") changes for rerank=\"model\" with the meaning lane: the owner decides; rerank=\"auto\" (the default) and \"lexical\" stay lexical.",
+    "No trial session has run since the last bind. Rebind the moved digests as they stand at b80fbd7f, and review and select as they stand after the diagnose lane's merge (this record extended there).",
+    "No task, bar, budget, expected call, completion rule or other route digest changes."
+  ]
+}

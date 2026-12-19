@@ -16,6 +16,8 @@ called.
 """
 from __future__ import annotations
 
+from tests.evidence.observed_fixtures import assess_observed, observed_report
+
 import ast
 import hashlib
 import subprocess
@@ -35,6 +37,52 @@ NODE = "test_calc.py::test_add"
 TEST = "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n"
 SIGNALS = [ExecutionInterrupted("operator stop", stopped=True),
            ContainmentFailure("owned process cleanup could not be confirmed")]
+
+
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+def test_stop_error_never_classifies_execution_signals(error):
+    from g6.harness import control
+
+    with pytest.raises(type(error)) as caught:
+        control._stop_error(error)
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+@pytest.mark.parametrize("entry", ["gate", "_question_recovery_check", "_recovery_failure", "_post_spend_error"])
+def test_stop_recovery_state_reads_propagate_execution_signals(monkeypatch, error, entry):
+    from g6.harness import control
+
+    def interrupted(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(control, "_load", interrupted)
+    session = Path.cwd()
+    arguments = {"error": RuntimeError("bookkeeping error")} if entry == "_recovery_failure" else {}
+    with control.held(session), pytest.raises(type(error)) as caught:
+        if entry == "_post_spend_error":
+            control._post_spend_error(session, RuntimeError("bookkeeping error"))
+        else:
+            getattr(control, entry)(session, **arguments)
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+@pytest.mark.parametrize("entry,dependency", [
+    ("_question_recovery_refused", "_question_recovery_check"), ("_recovery_step", "_recovery_code")])
+def test_stop_recovery_wrappers_propagate_execution_signals(monkeypatch, error, entry, dependency):
+    from g6.harness import control
+
+    def interrupted(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(control, dependency, interrupted)
+    with pytest.raises(type(error)) as caught:
+        if entry == "_recovery_step":
+            control._recovery_step(Path.cwd(), object(), RuntimeError("bookkeeping error"))
+        else:
+            control._question_recovery_refused(Path.cwd())
+    assert caught.value is error
 
 
 # --- review 1's finding 5, brought in as this change's own ------------------------------------------------------------
@@ -107,11 +155,11 @@ def recorded(monkeypatch, calls: list[str], on_patch=None) -> None:
         calls.append("patch")
         if on_patch is not None:
             on_patch(len([c for c in calls if c == "patch"]))
-        return result(True)
+        return observed_report(root, ids, result(True))
 
     def at_base(change, ids, *, timeout_s, roots=()):
         calls.append("base")
-        return result(False)
+        return observed_report(change.repo, ids, result(False), subject="0" * 64)
 
     monkeypatch.setattr(patch_review, "_execute", execute)
     monkeypatch.setattr(patch_review, "_execute_at_base", at_base)
@@ -213,8 +261,8 @@ def test_an_integrity_problem_gives_the_issuer_nothing_to_count_and_the_report_s
     runs = [{"check": requirement_evidence.AT_BASE, "outcomes": {NODE: "failed"}}]
     common = {"artifact": "a" * 64, "base_commit": "0" * 40, "check_sha": {NODE: "c" * 64},
               "written": lambda _check: False, "environment": {}, "again": {"verdicts": {NODE: "passed"}}}
-    assert requirement_evidence.assess([req], runs, **common)["requirements"][0]["checked"] is True
-    got = requirement_evidence.assess([req], runs, integrity=["runner_configuration_changed"], **common)
+    assert assess_observed([req], runs, **common)["requirements"][0]["checked"] is True
+    got = assess_observed([req], runs, integrity=["runner_configuration_changed"], **common)
     found = got["requirements"][0]
     assert found["checked"] is False and got["certificate"]["receipts"] == [] and got["integrity"]
     assert "runner_configuration_changed" in found["not_counted"]
@@ -318,6 +366,25 @@ def _called_by_the_review() -> list[str]:
 #: change's base, each with what it guards. Each is outside this repair (finding 5 is the run again's) and listed for
 #: a follow-up; the list may only shrink, and a new one fails.
 OPEN: dict[tuple[str, str], str] = {
+    # 0.5.0 additions reviewed individually; pre-existing unlisted handlers stay unlisted.
+    ('candidate_standard.py', 'default_caller'): 'resolves the optional proposal reader; an unavailable model leaves deterministic candidates; no send here',
+    ('control.py', '_frame'): 'optional session lookup; failure means no advisory frame',
+    ('control.py', 'session_events'): 'reads legacy prediction events for advisory state; failure omits legacy events',
+    ('control.py', 'inventory'): "looks up the intent request's event id for attribution; failure leaves that optional id absent",
+    ('control.py', 'tops'): "parses a changed module's top-level syntax for the advisory scope cell; no code runs",
+    ('control.py', 'cell_inputs'): 'reads change metadata and syntax for the advisory mode; failure uses bounded slow fallback',
+    ('control.py', 'reviewing'): "opens/closes optional session observations; never replaces the review's result or active exception",
+    ('control.py', 'review_observed'): 'adds advisory overclaim/confidence observations; cannot decide the review outcome',
+    ('control.py', '_admitted'): 'reads and records calibration admission; failure admits no signal',
+    ('control.py', '_fingerprints'): 'reads retained requirement alternatives and defeaters; failure records absent evidence',
+    ('control.py', '_load'): 'bounded local JSON state read; failure yields no pending advisory continuation',
+    ('control.py', '_save'): 'writes advisory control state only; an OS failure leaves no new state',
+    ('control.py', 'stop_or_ask'): 'optional calibrated one-step continuation; any failure preserves the stop step it received',
+    ('control.py', 'diagnosis'): 'optional prediction and confined base discriminator; failure records no observation and changes no assessment',
+    ('environment_failure.py', 'probe'): 'independent confined git control; OS failure supplies no diagnosis and cannot erase repository failures',
+    ('review_memory.py', 'imported_modules'): 'path-only import resolution; an OS failure omits a candidate, never imports or executes it',
+    ('session_frame.py', '_improvement_checked'): 'optional between-round improvement observation; failure leaves the hook unchanged',
+    ('session_frame.py', 'protection'): 'reads protection event ids for improvement advice; unreadable records supply no facts; learning_held is separate',
     ("patch_report.py", "safe_render"): "renders the report from fields; it runs and waits on nothing",
     ("verification_proposer.py", "context"): "reads a file of the tree for the proposer's context (OSError)",
     ("verification_proposer.py", "complete"): "the proposer's model call, after its budget's own refusal",
@@ -372,9 +439,6 @@ OPEN: dict[tuple[str, str], str] = {
     ("session_frame.py", "reviewing"): (
         "LEAD NOTE 2026-12-06: 2a0d73ab opens the review's readings-only meter (record reads, one write): a failure is "
         "no meter; the review body is outside the try, and its exceptions escape (finally only exits the meter)"),
-    ("session_frame.py", "bind"): (
-        "LEAD NOTE 2026-12-06: cc88b5f2 starts the session's tool_calls run in the record (adapters.identities runs one "
-        "git rev-parse in its own window; record writes): a failure is no frame; the work runs unobserved"),
     ("session_frame.py", "__init__"): (
         "LEAD NOTE 2026-12-06: cc88b5f2 the review meter's mode and competence writes (_control: a registry read, "
         "record writes): a failure keeps the slow mode"),

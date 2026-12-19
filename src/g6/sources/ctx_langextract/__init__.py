@@ -19,13 +19,15 @@ No op is sensitive: it reaches no network and writes no file; the model is the c
 one the person configured in their key file. With none configured, the model backend is refused and the regex backend
 runs.
 
-Not ported from the archive's ctx_langextract, and why: Google's LangExtract (it calls models through its own provider
-clients and their own HTTP, outside g6.core.llm and g6.core.http); the model chosen by environment variables and the
+The optional grounding adapter uses Google's LangExtract with an explicit G6 provider, never its own HTTP clients.
+
+Not ported from the archive's ctx_langextract: the model chosen by environment variables and the
 fall-through to the paid Claude Code door; the 2,000-character cut of the text; the built-in pattern table ("name" as
 any two capitalised words); the 20 store ops for patterns, schemas, sessions and templates, and the MCP sub-package;
 the rerank; and every extraction it labelled verified without checking it against the text.
 """
 from g6.sources.ctx_langextract import extract as extraction
+from g6.sources.ctx_langextract import langextract_backend as grounding_backend
 from g6.sources.ctx_langextract.block import SENSITIVE_OPS, CtxLangExtractBlock, CtxLangExtractInput, Example
 
 __g6_component__ = True
@@ -41,7 +43,7 @@ __g6_introduces__: tuple[str, ...] = ("prompt_injection",)
 __g6_outside__: tuple = ()
 __g6_extras__: dict[str, tuple[str, ...]] = {}
 
-__all__ = ["SENSITIVE_OPS", "CtxLangExtractBlock", "CtxLangExtractInput", "Example", "extraction"]
+__all__ = ["SENSITIVE_OPS", "CtxLangExtractBlock", "CtxLangExtractInput", "Example", "extraction", "grounding_backend"]
 
 #: How each refusal this component writes is repaired (``g6.core.refusals``): code -> who fixes it, and
 #: G6's words where they are not the class's own. A census test holds every code it writes to one entry.

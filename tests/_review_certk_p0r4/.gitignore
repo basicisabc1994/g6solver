@@ -1,0 +1,4 @@
+fixtures/
+*.json
+*.txt
+_tmp*/
