@@ -1,0 +1,11 @@
+diff --git a/src/g6/epistemic_integrity/epistemic_integrity_block.py b/src/g6/epistemic_integrity/epistemic_integrity_block.py
+--- a/src/g6/epistemic_integrity/epistemic_integrity_block.py
++++ b/src/g6/epistemic_integrity/epistemic_integrity_block.py
+@@ -95,7 +95,6 @@
+         # `evidence_grade`/`disposition` pair violate the floor's own
+         # documented invariant) reads only 2 sibling fields already present
+         # on each `claims[]` entry of the Output payload.
+-        FailureMode("unsupported_claim_allowed", detector="adjudication_at_tests", severity="high"),
+     ),
+     mitigates_failure_modes=("epistemic_indifference", "repetition_as_corroboration", "false_confidence"),
+     verification_method="tier1_review_pending",

@@ -62,7 +62,7 @@ def test_unsuccessful_tightening_has_full_verdict_and_declared_code(monkeypatch)
 
 
 def test_issuance_patch_applies_and_removes_retired_detector():
-    patch = ROOT / ".build/bound_hunks_expose.patch"
+    patch = ROOT / "tests/core/data/bound_hunks_expose.patch"
     subprocess.run(["git", "apply", "--check", str(patch)], cwd=ROOT, check=True, capture_output=True)
     target = "src/g6/epistemic_integrity/epistemic_integrity_block.py"
     sections = patch.read_text(encoding="utf-8").split("diff --git ")
