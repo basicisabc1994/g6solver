@@ -1,18 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regenerate the component catalogue from the installed code (never edit the outputs by hand).
 
-    python tools/gen_catalog.py           # write catalog/components.json and site/docs/components.md
-    python tools/gen_catalog.py --check   # exit 1 if either is out of date (used by the test suite)
+    python tools/gen_catalog.py           # write the catalogue, components page and FAQ tables/counts
+    python tools/gen_catalog.py --check   # exit 1 if an output is out of date (used by the test suite)
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JSON_OUT = ROOT / "catalog" / "components.json"
 MD_OUT = ROOT / "site" / "docs" / "components.md"
+FAQ_OUT = ROOT / "web" / "content" / "faq.md"
 
 
 def collect() -> list[dict]:
@@ -59,9 +61,72 @@ def render_md(rows: list[dict]) -> str:
     return "\n".join(out)
 
 
+def render_faq(text: str) -> str:
+    """Refresh only the FAQ's registry tables and their counts, preserving its other copy."""
+    from g6.core import discovery, vetting
+
+    sys.path.insert(0, str(ROOT / "web"))
+    try:
+        from pages import catalogue, extensions
+    finally:
+        sys.path.pop(0)
+
+    def refused(name: str, mcp: bool) -> str:
+        if not mcp:
+            return "—"
+        sensitive = sorted(discovery.describe(name).get("sensitive_ops") or ())
+        ops = set(discovery.ops(name))
+        if sensitive and set(sensitive) == ops:
+            return "every op"
+        allowed = sorted(ops - set(sensitive))
+        if sensitive and allowed and len(allowed) < len(sensitive):
+            return "every op but " + ", ".join(f"`{op}`" for op in allowed)
+        return ", ".join(f"`{op}`" for op in sensitive) or "none"
+
+    def table(heading: str, rows: list[str]) -> None:
+        nonlocal text
+        pattern = rf"(^### {re.escape(heading)}\n)(.*?)(?=^### |\Z)"
+
+        def replace(match: re.Match) -> str:
+            body, count = re.subn(r"^\|[^\n]*(?:\n\|[^\n]*)*", "\n".join(rows), match[2],
+                                  count=1, flags=re.MULTILINE)
+            if count != 1:
+                raise ValueError(f"FAQ table missing: {heading}")
+            return match[1] + body
+        text, count = re.subn(pattern, replace, text, count=1, flags=re.MULTILINE | re.DOTALL)
+        if count != 1:
+            raise ValueError(f"FAQ heading missing: {heading}")
+
+    core = catalogue.components()
+    library = [e for e in extensions.extensions() if e["in_library"]]
+    core_rows = ["| Component | What it does | Over MCP | Ops refused over MCP |", "|---|---|---|---|"]
+    for row in core:
+        name, mcp = row["name"], row["mcp"]
+        core_rows.append(f"| `{name}` | {catalogue.PLAIN[name][1]} | {'MCP' if mcp else 'Python-only'} | "
+                         f"{refused(name, mcp)} |")
+    table("Which components are in the core harness?", core_rows)
+    ext_rows = ["| Extension | Family | What it does | Over MCP | Ops refused over MCP | Certificate |",
+                "|---|---|---|---|---|---|"]
+    for row in library:
+        name, mcp, package = row["name"], row["mcp"], row["package"]
+        certificate = ("[certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/"
+                       + package.replace(".", "/") + "/certificate/CERTIFICATE.md)"
+                       if vetting.declared(package) is not None else "—")
+        ext_rows.append(f"| `{name}` | {extensions.FAMILIES[row['family']]} | {row['summary']} | "
+                        f"{'MCP' if mcp else 'Python-only'} | {refused(name, mcp)} | {certificate} |")
+    table("Which extensions are in the library?", ext_rows)
+    text = re.sub(r"There are \d+ in the core\s+harness, and \d+ extensions are in the library",
+                  f"There are {len(core)} in the core\nharness, and {len(library)} extensions are in the library", text)
+    over_mcp = sum(r["mcp"] for r in core)
+    return re.sub(r"as can \d+ of the \d+ core components; the other \d+ are\s+Python-only",
+                  f"as can {over_mcp} of the {len(core)} core components; the other {len(core) - over_mcp} are\n"
+                  "Python-only", text)
+
+
 def main(argv: list[str]) -> int:
     rows = collect()
-    outputs = {JSON_OUT: json.dumps(rows, indent=2) + "\n", MD_OUT: render_md(rows)}
+    outputs = {JSON_OUT: json.dumps(rows, indent=2) + "\n", MD_OUT: render_md(rows),
+               FAQ_OUT: render_faq(FAQ_OUT.read_text(encoding="utf-8"))}
     if "--check" in argv:
         stale = [str(p.relative_to(ROOT)) for p, text in outputs.items()
                  if not p.is_file() or p.read_text(encoding="utf-8") != text]
@@ -71,7 +136,7 @@ def main(argv: list[str]) -> int:
         return 0
     for path, text in outputs.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         print(f"wrote {path.relative_to(ROOT)}")
     return 0
 
