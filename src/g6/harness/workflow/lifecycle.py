@@ -17,6 +17,7 @@ from g6.core import fs_probe as _fs_probe
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
+import math
 import os
 import re
 import shutil
@@ -28,9 +29,11 @@ from pathlib import Path
 
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import canonical, digest
+from g6.core.storage import plain_file, state_path
 from g6.harness.workflow import policy
 from g6.harness.workflow._session_locks import held
-from g6.harness.workflow._store import Chain, RecordLockFailed, RecordOff, RecordUnreadable, admit, plain, write_whole
+from g6.harness.workflow._store import (Chain, RecordLockFailed, RecordOff, RecordUnreadable, _replace, admit, plain,
+                                       write_whole)
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
                                 cleanup_ids, format_time, workflow_source)
 from g6.workforce.receipt_store import _locked
@@ -755,6 +758,210 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     return removed
 
 
+# -- locators: the improvement store's record bindings, in a folder every project shares (policy "locators") ------
+def _locator_pattern(template: str) -> re.Pattern:
+    head, _, rest = template.partition("<")
+    return re.compile(re.escape(head) + "[0-9a-f]{64}" + re.escape(rest.partition(">")[2]) + r"\Z")
+
+
+_LOCATOR_KINDS = ((_locator_pattern(policy.RECEIPT_LOCATOR), "receipt"),
+                  (_locator_pattern(policy.SESSION_LOCATOR), "session"))
+MAX_LOCATOR_BYTES = 64 * 1024 * 1024        # read whole to look for this project's id
+_DECODED_LOCATOR_BYTES = 4 * 1024 * 1024    # decoded only up to the session reader's bound
+
+
+class _LocatorUnreadable(RecordUnreadable):
+    """A locator, or the folder every project's locators share, cannot be read; nothing in it was changed."""
+
+
+def _locators() -> list[tuple[Path, str]]:
+    """Each locator in the shared folder and each ``.part`` beside one, with its kind; empty only when the folder is
+    explicitly absent. A name that follows neither template is not G6's and is left alone."""
+    try:
+        folder = state_path(*policy.LOCATOR_FOLDER)
+        info = _fs_probe.named(folder)
+        if info is None:
+            return []
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise _LocatorUnreadable("the locator folder is not a folder")
+        names = sorted(folder.iterdir())
+    except (OSError, ValueError):
+        raise _LocatorUnreadable("the locator folder cannot be read") from None
+    found = []
+    for path in names:
+        base = path.name.removesuffix(policy.PART)
+        kind = next((kind for pattern, kind in _LOCATOR_KINDS if pattern.match(base)), "")
+        if kind:
+            found.append((path, kind))
+    return found
+
+
+def _read_locator(path: Path, project: str, *, part: bool) -> tuple[dict, os.stat_result] | None:
+    """(the file's bindings by project id, its status), or None when the name is gone. Bytes that do not parse hold
+    nobody's binding unless they hold this project's id: then the locator is unreadable, and a ``.part`` (never what
+    a reader uses) reads as one unknown binding of this project, ``{project: None}``."""
+    try:
+        if _fs_probe.named(path) is None:
+            return None
+        info = plain_file(path)
+        if info.st_size > MAX_LOCATOR_BYTES:
+            raise _LocatorUnreadable("a locator is too large to read")
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise _LocatorUnreadable("a locator cannot be read") from None
+    try:
+        if len(content) > _DECODED_LOCATOR_BYTES:
+            raise ValueError("a locator past the decoded bound")
+        stored = _decode_json(content)
+        # Read the legacy single-project form as the writer does.
+        bindings = stored["projects"] if "projects" in stored else {stored["project"]: stored}
+        if not isinstance(bindings, dict) or not all(
+                isinstance(key, str) and isinstance(binding, dict) and binding.get("project") == key
+                for key, binding in bindings.items()):
+            raise ValueError("a locator out of its shape")
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, MemoryError):
+        if project.encode("ascii") not in content:
+            return {}, info
+        if not part:
+            raise _LocatorUnreadable("a locator naming this project cannot be parsed") from None
+        return {project: None}, info
+    return bindings, info
+
+
+def _hint_run(record: ProjectRecord, binding: dict | None) -> Path | None:
+    """The run file a session hint names, while it is there. The hint's writers hold that run's lock while they
+    read, refresh or write the hint and append, so expiry removes the hint under the same lock."""
+    try:
+        path = record.run_chain(binding["task"], binding["run"]).path
+    except (KeyError, TypeError, EventRefused, RecordUnreadable):
+        return None
+    return path if _fs_probe.exists(path) else None
+
+
+def _drop_part(path: Path) -> None:
+    """Remove the ``.part`` beside a locator removed whole; a part that is not a plain file is left as it is."""
+    part = path.with_name(path.name + policy.PART)
+    if _fs_probe.named(part) is None:
+        return
+    try:
+        plain_file(part)
+    except ValueError:
+        return
+    try:
+        part.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _change_locator(record: ProjectRecord, path: Path, kind: str,
+                    drop: Callable[[dict | None, os.stat_result], bool], *, dry: bool = False,
+                    run_lock: bool = False) -> int:
+    """Remove this project's binding from one locator when ``drop`` says so: 1 when a binding or a whole locator went
+    (or would go, ``dry``), else 0. A receipt locator is read and changed under the lock its writers take; the other
+    projects' bindings are written back as they were, and one written before v7 is dated with the file's previous time, so
+    this write does not lengthen its life. A session hint names one project's run and goes whole, under that run's
+    lock when ``run_lock``. A ``.part`` goes whole and, as a sidecar, is not counted."""
+    project = record.project
+    base = path.with_name(path.name.removesuffix(policy.PART))
+    part = base != path
+    with _locked(base) if kind == "receipt" else nullcontext():
+        read = _read_locator(path, project, part=part)
+        if read is None:
+            return 0
+        bindings, info = read
+        if project not in bindings or not drop(bindings[project], info):
+            return 0
+        if dry:
+            return 1
+        if run_lock and kind == "session" and not part:
+            run = _hint_run(record, bindings[project])
+            if run is not None:
+                with _locked(run):
+                    return _change_locator(record, path, kind, drop)
+        if kind == "receipt" and not part and len(bindings) > 1:
+            stamp = format_time(datetime.fromtimestamp(math.ceil(info.st_mtime), UTC))
+            _replace(base, canonical({"projects": {
+                key: binding if "at" in binding else {**binding, "at": stamp}
+                for key, binding in bindings.items() if key != project}}))
+            return 1
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return 0
+        if part:
+            return 0
+        _drop_part(path)
+        return 1
+
+
+def _change_locators(record: ProjectRecord, drop: Callable[[dict | None, os.stat_result], bool], *,
+                     dry: bool = False, run_lock: bool = False) -> int:
+    """Apply ``drop`` to this project's binding in every locator: how many bindings or locators went. Every file is
+    tried; if any could not be read or changed, the first failure is raised after the rest, carrying the count."""
+    removed = 0
+    failure: Exception | None = None
+    for path, kind in _locators():
+        try:
+            removed += _change_locator(record, path, kind, drop, dry=dry, run_lock=run_lock)
+        except (OSError, RecordUnreadable) as bad:
+            failure = failure or bad
+        except (ValueError, TypeError):
+            failure = failure or _LocatorUnreadable("a locator could not be changed")
+    if failure is not None:
+        failure.removed = max(removed, getattr(failure, "removed", 0))
+        raise failure
+    return removed
+
+
+def _locator_expired(moment: datetime) -> Callable[[dict | None, os.stat_result], bool]:
+    """A binding is past the locators period 180 days after its own last write: its date, or for a binding without
+    one (a session hint, a binding written before v7, a part) the file's modification time."""
+    def drop(binding: dict | None, info: os.stat_result) -> bool:
+        written = None
+        if isinstance(binding, dict) and isinstance(binding.get("at"), str):
+            try:
+                written = datetime.strptime(binding["at"], TIME_FORMAT).replace(tzinfo=UTC)
+            except ValueError:
+                written = None      # an unreadable date falls back to the file's time, never to none
+        if written is None:
+            written = datetime.fromtimestamp(info.st_mtime, UTC)
+        return (moment - written).total_seconds() > policy.RETENTION_DAYS["locators"] * 86400
+    return drop
+
+
+def _locator_names(scope: str, ident: str) -> Callable[[dict | None, os.stat_result], bool]:
+    """Whether this project's binding names the deleted scope; an unknown binding of a part goes with any scope."""
+    def drop(binding: dict | None, info: os.stat_result) -> bool:
+        if scope == "project" or binding is None:
+            return True
+        value = binding.get(scope)
+        if not isinstance(value, str):
+            raise _LocatorUnreadable("a locator binding of this project cannot be read")
+        return value.casefold() == ident.casefold()
+    return drop
+
+
+def _expire_locators(record: ProjectRecord, moment: datetime) -> int:
+    return _change_locators(record, _locator_expired(moment), run_lock=True)
+
+
+def _locators_hold(record: ProjectRecord, scope: str, ident: str) -> bool:
+    return bool(_change_locators(record, _locator_names(scope, ident), dry=True))
+
+
+def _delete_locators(record: ProjectRecord, scope: str, ident: str) -> int:
+    """Remove this project's bindings naming the scope; another project's binding is never removed or changed."""
+    try:
+        return _change_locators(record, _locator_names(scope, ident))
+    except RecordUnreadable:
+        raise
+    except OSError as bad:
+        raise _RemovalFailed(getattr(bad, "removed", 0)) from None
+
+
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
            _locked_record: ProjectRecord | None = None) -> dict:
     """Keep unreadable deletion results complete enough for both Python and MCP callers."""
@@ -868,7 +1075,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
     def refused(why: str) -> dict:
         return {"status": "refused", "removed": 0, "why": why}
     removed = 0
-    remaining = "inspection files, scope files, bound entries, session files and the receipt"
+    remaining = "inspection files, scope files, bound entries, session files, approval locators and the receipt"
     unreadable = []
     warnings = []
 
@@ -973,7 +1180,8 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             if busy and not (_session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
                 return {"status": "incomplete", "removed": 0, "why":
                         "A file of the record is in use. Nothing was removed. Ask again to finish the deletion."}
-            line_only = not (held or busy or _session_holds(record, scope, ident))
+            line_only = not (held or busy or _session_holds(record, scope, ident)
+                             or _locators_hold(record, scope, ident))
             if line_only:
                 unfinished_at = next((row["at"] for row in _receipt_lines(record)[0]
                                       if (row["scope"], row["scope_id_sha256"], row["reason"]) ==
@@ -986,17 +1194,20 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             started = True
             if line_only:
                 removed += delete_sessions()
+                removed += _delete_locators(record, scope, ident)
                 removed += _drop_export(record, written_before=datetime.strptime(
                     unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)
                 remaining = "the receipt update"
                 return completed(_receipt(record, scope, ident, removed, moment, "deletion_requested"))
             removed += _drop_export(record)
-            remaining = "scope files, bound entries, session files and the receipt"
+            remaining = "scope files, bound entries, session files, approval locators and the receipt"
             entries, files, unreadable = _strip(scope, ident, chains)
             removed += entries + files
             removed += _remove(targets)
-            remaining = "session files and the receipt"
+            remaining = "session files, approval locators and the receipt"
             removed += delete_sessions()
+            remaining = "approval locators and the receipt"
+            removed += _delete_locators(record, scope, ident)
             if scope != "project":
                 removed += _drop_export(record)
             if scope == "project":
@@ -1151,6 +1362,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 pass
             attempt("sessions dir", policy.SESSIONS, _expire_sessions, record, moment, session_times,
                     (retained if session_times is not None else None, snapshot_at))
+            attempt("approval locators", "/".join(policy.LOCATOR_FOLDER), _expire_locators, record, moment)
             reply = result()
             try:
                 rows, dropped = _receipt_lines(record, observe_only=True)
@@ -1314,7 +1526,8 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
             return False
         if ((any(e.run.casefold() == ident.casefold() for e in events.values()) if scope == "run" else
              ident.casefold() in {t.casefold() for t in _safe_tasks(record)})
-                or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
+                or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)
+                or _locators_hold(record, scope, ident)):
             return True
         try:
             return _holds(_bound_chains(record, scope, []), scope, ident)

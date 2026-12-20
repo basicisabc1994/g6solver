@@ -128,6 +128,9 @@ The raw record writer validates an explicitly supplied approval receipt as a non
 any store access, using the typed writer's `field_type` refusal for invalid values. At the record layer, one
 approved event is allowed per (project, receipt), with the project taken from the record. Its receipt locator
 retains each project's pending or completed binding; an unreadable locator or destination refuses as unknown.
+Each binding, and each session/run hint, is kept for the storage policy's locators period (workflow-storage.v7:
+180 days from its own last write) and goes with deletion of the run, task or project it names; after that, the
+improvement store's own approval rows still refuse a receipt used before.
 An identical approval event retried after a crash returns `False` without changing the record or locator;
 the same event id with different bytes refuses with `G6_E_WORKFLOW_EVENT_ID_CONFLICT`. A different event for
 the same (project, receipt) still refuses with `G6_E_WORKFLOW_APPROVAL_EXISTS`. After a typed approval fails,

@@ -19,8 +19,20 @@ _FILE_NAME = re.compile(r"(\.(jsonl|json|head|lock|part|tmp|new)|RECORD\.md)\Z")
 
 
 def test_session_cleanup_rule_has_a_new_policy_revision():
-    assert policy.POLICY_VERSION == "workflow-storage.v6"
+    # v7 (0.5.1): the approval locators are a stored kind of the record
+    assert policy.POLICY_VERSION == "workflow-storage.v7"
     assert policy.SESSION_DELETION == "unreferenced_after_task_or_run_deletion"
+
+
+def test_locators_are_a_stored_kind_with_the_sessions_period():
+    assert policy.RETENTION_DAYS["locators"] == policy.RETENTION_DAYS["sessions"] == 180
+    assert policy.FILES[policy.RECEIPT_LOCATOR] == policy.FILES[policy.SESSION_LOCATOR] == "locators"
+    assert policy.DELETION[policy.RECEIPT_LOCATOR] == policy.DELETION[policy.SESSION_LOCATOR] == "bindings"
+    assert policy.LOCATOR_FOLDER == ("improvement", "record_approvals")
+    assert policy.locator(policy.RECEIPT_LOCATOR, "a" * 64) == "a" * 64 + policy.LOCATOR_SUFFIX
+    assert policy.locator(policy.SESSION_LOCATOR, "b" * 64) == "session-" + "b" * 64 + policy.LOCATOR_SUFFIX
+    text = " ".join(_DOC.read_text(encoding="utf-8").split())
+    assert "$G6_HOME/improvement/record_approvals/" in text and "a folder every project shares" in text
 
 
 def _strings(path: Path) -> set[str]:

@@ -457,6 +457,8 @@ its third review left unrun.
 ## Workflow record, on by default (22)
 
 - `limit-unreadable-session-binding`: An unreadable session binding file reads as "no such task".
+  Narrowed in 0.5.1: a task that one of this project's approval locator bindings still names is a deletion target,
+  so its deletion ends unfinished instead.
 - `limit-unreadable-run-blocks-deletion`: Another task's unreadable run file blocks deleting the project, and no warning names the file.
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in

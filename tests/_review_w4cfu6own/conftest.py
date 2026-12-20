@@ -6,10 +6,8 @@ import pytest
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     known_limits = {
-        "tests/_review_w4cfu6own/test_findings.py::test_o3_held_open_binding_state_is_not_answered_no_such_task[delete]":
-            "known limit (OWN-o3): an unreadable session binding file reads as no such task",
-        "tests/_review_w4cfu6own/test_findings.py::test_o3_held_open_binding_state_is_not_answered_no_such_task[corrections]":
-            "known limit (OWN-o3): an unreadable session binding file reads as no such task",
+        # OWN-o3 (both doors) passes since storage policy v7: the run's session hint, a locator binding that names
+        # the task, makes it a deletion target, so the unreadable state leaves the deletion unfinished.
         "tests/_review_w4cfu6own/test_findings.py::test_o4_unreadable_run_file_of_another_task_does_not_block_deletion_with_a_session[run]":
             "known limit (OWN-o4): another task's unreadable run file blocks deletion with no named warning",
         "tests/_review_w4cfu6own/test_findings.py::test_o4_unreadable_run_file_of_another_task_does_not_block_deletion_with_a_session[task]":

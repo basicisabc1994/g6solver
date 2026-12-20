@@ -55,12 +55,15 @@ def _bound(home, *, task: str = "", run: str = "") -> list[str]:
 
 def test_every_file_of_the_policy_has_a_deletion_rule_and_each_entry_store_a_binding():
     assert set(policy.DELETION) == set(policy.FILES)
-    assert set(policy.DELETION.values()) <= {"file", "entries", "rebuilt", "kept", "person", "sidecar"}
+    assert set(policy.DELETION.values()) <= {"file", "entries", "rebuilt", "kept", "person", "sidecar", "bindings"}
     entries = {name for name, rule in policy.DELETION.items() if rule == "entries"}
     assert entries == set(lifecycle.BINDINGS)
     assert {name for name, rule in policy.DELETION.items() if rule == "sidecar"} == set(policy.SIDECARS)
     assert {name for name, rule in policy.DELETION.items() if rule == "person"} == set(policy.PERSON_FILES)
     assert {name for name, rule in policy.DELETION.items() if rule == "rebuilt"} == {policy.INSPECTION, policy.RECORD_MD}
+    # v7: the approval locators, outside the project folder, lose the deleted scope's bindings
+    assert {name for name, rule in policy.DELETION.items() if rule == "bindings"} == {
+        policy.RECEIPT_LOCATOR, policy.SESSION_LOCATOR}
 
 
 def test_deleting_a_run_removes_every_entry_bound_to_it_in_every_store(home):

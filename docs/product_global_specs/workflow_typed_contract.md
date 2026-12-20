@@ -179,7 +179,7 @@ it to its receipt; while the lock is busy it removes nothing, and it never raise
 only a chain read and found unreadable goes whole. A rewrite that keeps some entries and stopped part-way reads
 as before or as after, never as unreadable. An unopenable run lock is record_unreadable; a timed-out opened
 lock is lock_failed. Removal and pruning decide from lstat and unlink links/reparse points without following them.
-The reply counts this request. The storage policy is workflow-storage.v6.
+The reply counts this request. The storage policy is workflow-storage.v7.
 
 A task/run deletion cannot scrub a session file G6 cannot read.
 Cost: any task/run id inside it stays until that file goes at expiry or with the project.

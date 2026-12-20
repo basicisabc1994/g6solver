@@ -250,7 +250,7 @@ def test_control_export_snapshot_keeps_unexpired_entries(record):
     assert record.append(fresh)
     path = lifecycle.export(PROJECT)
     assert fresh.event_id in path.read_text(encoding="utf-8")
-    assert json.loads(path.read_text(encoding="utf-8"))["policy_version"] == "workflow-storage.v6"
+    assert json.loads(path.read_text(encoding="utf-8"))["policy_version"] == "workflow-storage.v7"
 
 # LEAD NOTE 2026-12-03: ruling WF1-C6 (known limit, snapshot reading of policy v6): an export is a snapshot dated when it was made and keeps its own 30-day life, so it can show an event for up to 30 days after that event expires. Stated in KNOWN_LIMITS.
 # Each node below fails on purpose at this commit and is held strict, so it fails the run the moment it

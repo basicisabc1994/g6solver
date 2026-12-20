@@ -1,13 +1,14 @@
 # Workflow record: storage policy
 
-Policy version: `workflow-storage.v6`. A change to any period or rule below is a new version.
+Policy version: `workflow-storage.v7`. A change to any period or rule below is a new version.
 
 ## What this covers
 
 When the workflow record is on, G6 keeps a record of its own review activity in a repository: which runs it made
 for a task, their rounds, the questions it asked, its tool calls and their times, and later your decisions about its
 suggestions and any feedback you give. It is your data. It is kept on this computer, under
-`$G6_HOME/workflow/<project-id>/`, and nowhere else.
+`$G6_HOME/workflow/<project-id>/` and, for the approval locators below, in `$G6_HOME/improvement/record_approvals/`,
+and nowhere else.
 
 The record is **on by default** (owner ruling, 2026-11-25): to turn it off, set `G6_WORKFLOW_RECORD=off` where the
 G6 server is registered. `G6_WORKFLOW_RECORD=on` keeps it on; any other value turns it off. An agent cannot set it. The
@@ -48,6 +49,7 @@ refuses further choice writes; it never renews a dismissal. G6 never changes the
 | `feedback`: opt-in, invitations and what you answered | 180 days | `feedback.jsonl` |
 | `exports`: the inspection and readable files | 30 days | `inspection.json`, `RECORD.md` |
 | `receipts`: that something was deleted or expired | 365 days | `receipts.jsonl` |
+| `locators`: approval and session locators, each binding dated from its own last write | 180 days | outside the project folder: `$G6_HOME/improvement/record_approvals/<receipt>.json`, `session-<digest>.json` |
 
 Beside a file G6 may keep a `.head` (the last entry's hash), a `.lock` and, for a moment while writing, a `.part`.
 The `.head` and `.part` are removed with the file they stand beside.
@@ -132,6 +134,32 @@ Ordinary typed facts stop permanently after the storage marker; only reserve mar
 Writer-made budget anchors and storage markers use the writer's provenance and time and no refused artifact digest.
 See [the typed event contract](workflow_typed_contract.md) for field types, sequence gaps and bounds.
 
+**Approval locators.** Since v7 they are part of the record, with the sessions period. When the record holds a
+person's approval, `<receipt>.json` keeps, for each project, the binding that lets only one approved event use
+that receipt; `session-<digest>.json` is a hint that finds a session's run after a crash. Both are kept in
+`$G6_HOME/improvement/record_approvals/`, a folder every project shares. A binding holds ids and a date only: the
+project, task and run ids, a session id (in a hint, and in a receipt binding when the approval named its session),
+the approved event's id once it is written, and a receipt binding's date. It holds no task text or other content.
+A binding is kept for 180 days from its own last write. A receipt binding carries the date of its last write
+(`at`). A session hint, and a binding written before v7, use the file's modification time; a writer that finds an
+identical hint sets that time again where the system allows it.
+Expiry removes this project's bindings that are past that period, and a locator once no binding is left in it.
+It changes a receipt locator only under the lock that locator's writers take, and removes a session hint under
+the lock of the run the hint names while that run is there. Deleting a run, a task or the project removes this
+project's bindings that name it.
+G6 changes only the current project's binding: another project's binding is never removed. When a receipt
+locator is written again, a binding of another project written before v7 is written back dated with the file's
+previous time, so it keeps its own period. A `.part` beside a locator goes with that locator; a `.part` that
+cannot be parsed but holds this project's id goes with any deletion of this project and with expiry past the
+period.
+Deletion and expiry fail closed. A locator, or the shared folder, that cannot be read leaves a deletion
+unfinished (asking again finishes it) and is reported as an unknown part of expiry, with nothing in it changed.
+Bytes that do not parse are nobody's binding unless they hold this project's id; then that locator cannot be read.
+Cost: after 180 days the record's own one-approval-per-receipt check and the crash-recovery hint lapse. The
+improvement store's own approval rows still refuse a receipt that was used before.
+Limit: a receipt locator's `.lock` file stays as an empty file. Its name holds the receipt's digest and no
+project, session, task or run id.
+
 `corrections.json` is yours: you write it, G6 reads it when asked and never writes it. G6 removes it only when you
 delete the whole project record.
 
@@ -162,8 +190,8 @@ g6_workflow_correct, because their expiry waits first; asking again works.
   If old inspection files cannot be removed now, corrections stay applied and the reply says expiry or the next
   export will remove them.
 - **Delete.** One run, one task, or the whole project record. Deletion removes those files, every entry about that
-  run or task in the record's other files (your corrections of it, decisions and feedback kept for that task), and
-  the inspection file made from them. It leaves one receipt for that deletion. Your `corrections.json` is not changed unless you delete
+  run or task in the record's other files (your corrections of it, decisions and feedback kept for that task), this
+  project's approval locator bindings that name it, and the inspection file made from them. It leaves one receipt for that deletion. Your `corrections.json` is not changed unless you delete
   the whole project record.
 
 ## The receipt

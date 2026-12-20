@@ -180,6 +180,10 @@ WRITERS = {
     # chain and uses write_whole; deletion's damaged-state preflight only reads under the session lock.
     ("record", "_write_session_hint"): "admitted",
     ("lifecycle", "_check_session_deletion"): "read",
+    # Storage policy v7 (0.5.1): a locator rewritten without this project's expired or deleted binding,
+    # or removed with its part once no binding is left; it adds no binding.
+    ("lifecycle", "_change_locator"): "removal",
+    ("lifecycle", "_drop_part"): "removal",
 }
 
 

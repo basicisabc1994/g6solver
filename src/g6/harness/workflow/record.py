@@ -453,7 +453,7 @@ class ProjectRecord:
         # the run chain. Reuse that record-owned inventory instead of creating
         # an improvement-store hint for each ordinary event.
         found = {(task, f"{run:032x}") for task, run in load_accounting(self, session_id)["runs"]}
-        folder = state_path("improvement", "record_approvals")
+        folder = state_path(*policy.LOCATOR_FOLDER)
         try:
             named = os.lstat(folder)
         except OSError as failure:
@@ -465,7 +465,7 @@ class ProjectRecord:
             raise RecordUnreadable("the session locator directory is not a directory")
         try:
             # glob can suppress listing errors: an unreadable directory is never an empty inventory.
-            paths = tuple(path for path in folder.iterdir() if path.name.endswith(".json"))
+            paths = tuple(path for path in folder.iterdir() if path.name.endswith(policy.LOCATOR_SUFFIX))
         except OSError:
             raise RecordUnreadable("the session locator directory cannot be read") from None
         for path in paths:
@@ -587,19 +587,22 @@ class ProjectRecord:
         record append must remain discoverable even without an improvement call.
         Only ledger evidence establishes an approval; a pending locator is void
         only after a successful, empty scan of its original destination.
+        Each write dates this project's binding (storage policy v7: it expires with the sessions period). A binding
+        of another project written before v7 has no date; it keeps the file's previous time, so this write does not
+        lengthen its life.
         """
         from g6.core.decoder_limits import json_value
         from g6.harness.workflow._store import write_whole
 
         admit(chain.path)
         receipt = event.data["approval_sha256"]
-        path = state_path("improvement", "record_approvals", receipt + ".json")
+        path = state_path(*policy.LOCATOR_FOLDER, policy.locator(policy.RECEIPT_LOCATOR, receipt))
         with _locked(path):
             locators = {}
             scanned = {}
             if _present(path):
                 try:
-                    plain_file(path)
+                    stamp = format_time(datetime.fromtimestamp(math.ceil(plain_file(path).st_mtime), UTC))
                     stored = json_value(path.read_bytes())
                     # Read legacy single-project locators without losing their protection on upgrade.
                     locators = stored["projects"] if "projects" in stored else {stored["project"]: stored}
@@ -610,6 +613,8 @@ class ProjectRecord:
                                 or locator["project"] != project):
                             raise ValueError
                         self.run_chain(locator["task"], locator["run"])
+                    locators = {project: locator if "at" in locator else {**locator, "at": stamp}
+                                for project, locator in locators.items()}
                     locator = locators.get(self.project)
                     if locator is not None:
                         task, run = locator["task"], locator["run"]
@@ -633,11 +638,11 @@ class ProjectRecord:
             if type(event.data.get("w_version")) is int and event.data["w_version"] == 1 and isinstance(session, str) \
                     and _HEX64.fullmatch(session):
                 locator["session"] = session
-            locators[self.project] = locator
+            locators[self.project] = {**locator, "at": now()}
             write_whole(path, canonical({"projects": locators}))
             written = self._write(chain, event)
             if written:
-                locators[self.project] = {**locator, "event": event.event_id}
+                locators[self.project] = {**locator, "event": event.event_id, "at": now()}
                 write_whole(path, canonical({"projects": locators}))
             return written
 
@@ -682,9 +687,10 @@ def _write_session_hint(chain: Chain, event: Event) -> None:
                 return
     admit(chain.path)
     session = event.data["session_id"]
-    name = "session-" + digest(["workflow.session_run", event.project, session, event.task, event.run]) + ".json"
+    name = policy.locator(policy.SESSION_LOCATOR,
+                          digest(["workflow.session_run", event.project, session, event.task, event.run]))
     locator = dict(project=event.project, session=session, task=event.task, run=event.run)
-    path = state_path("improvement", "record_approvals", name)
+    path = state_path(*policy.LOCATOR_FOLDER, name)
     text = canonical({"projects": {event.project: locator}})
     try:
         try:
@@ -695,7 +701,13 @@ def _write_session_hint(chain: Chain, event: Event) -> None:
         else:
             plain_file(path)
             if path.read_bytes() == text.encode("utf-8"):
-                return  # A reader need not release an identical hint for replacement.
+                # A reader need not release an identical hint for replacement. Its time is its last write (policy
+                # v7: expiry removes it 180 days on, under this run's lock), so mark the use where the system lets.
+                try:
+                    os.utime(path)
+                except OSError:
+                    pass
+                return
         write_whole(path, text)
     except (OSError, ValueError, RecursionError, MemoryError):
         raise _SessionHintUnreadable("the session locator could not be written") from None
