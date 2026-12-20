@@ -189,6 +189,15 @@ def may_use(registration: Any, at: datetime) -> str:
     return ""
 
 
+def _shared(registration_id: str, destination: str) -> bool:
+    """Whether the owner shares this registration's passages with ``destination``. A sharing state past the decoder's
+    limits grants nothing (the passage is denied as unknown), as the engine's own reader does."""
+    try:
+        return cloud_consent.is_granted(consent_scope(registration_id), destination)
+    except (RecursionError, MemoryError):
+        return False
+
+
 def is_kept(registration: Any) -> bool:
     """Whether a registration's passages stay in the next generation's index: until it is revoked or deleted. This
     is about what the index holds, never about use: use is :func:`may_use`, with the time."""
@@ -932,8 +941,7 @@ class ProjectStore:
                     why = "changed"
                 if why:
                     denied.append(Denied(passage_id=pid, registration_id=registration["id"], why=why))
-                elif not access.local and not cloud_consent.is_granted(consent_scope(registration["id"]),
-                                                                      access.destination):
+                elif not access.local and not _shared(registration["id"], access.destination):
                     denied.append(Denied(passage_id=pid, registration_id=registration["id"], why="unknown"))
                 else:
                     allowed.append(row["uri"])
