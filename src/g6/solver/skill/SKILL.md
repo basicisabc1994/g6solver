@@ -1,21 +1,20 @@
 ---
 name: g6-solver
-description: Use when an agent has a set of step functions (prompts, a code runner, an evaluator) and wants them run through a fixed 15-step table in a known order, with retries and fallbacks, every missing, skipped or failed step recorded, and the final answer checked against stated properties before anyone calls the run a success.
+description: Use when an agent needs supplied step functions run through a fixed 15-step table with retries and fallbacks, missing/skipped/failed steps recorded, and stated properties checked before declaring success.
 ---
 
 # G6 solver
 
-`g6.solver` runs a goal through a fixed table of 15 named steps, each one a callable you supply. It plans which steps
-run, retries and falls back, picks the final answer, checks it against your deterministic constraints and labels the
-run. Every step returning a value is not a check: the best state is `qualified-draft`.
+`g6.solver` plans a goal through 15 named steps using your callables, retries and fallbacks, selects an answer,
+checks your deterministic constraints and labels the run. Returned values alone are not checks: the best state is
+`qualified-draft`.
 
 ## When to use it
 
 - You have runners for some of the steps (`goal_setting`, `code_construction`, `solution_execution`,
   `solution_evaluation`, ...) and want one record of what ran, what was skipped, what failed and what fell back.
-- You are about to report a run as a success because every step returned something.
-- You want a stated property of the answer (it contains a value, stays under a length) checked by code before the
-  answer leaves the run.
+- You would call a run successful merely because every step returned something.
+- You need code to check answer properties (required values, length) before returning it.
 
 ## When not to use it
 
@@ -25,6 +24,16 @@ run. Every step returning a value is not a check: the best state is `qualified-d
 - An answer that must be exact: hand it to `formal`, `algebra` or `optimisation` yourself; a runner that calls one
   does not set `outcome`.
 - A goal tree with guardrails, budgets and approvals: `goal_engine`.
+
+## Ops
+
+- `steps`: the 15 steps, runner names and fallback categories.
+- `classify_task`: classify a goal and context by the deterministic heuristic.
+- `profile_for`: the steps run and skipped at a complexity.
+- `plan_run`: plan a goal without running steps.
+- `evaluate_constraints`: check deterministic constraints on an answer.
+- `red_flags`: empty, refusal and repetition flags on step text.
+- `solve`: run the plan over supplied step outputs and check the final answer; research.
 
 ## Python API
 
@@ -146,6 +155,12 @@ Nothing outside G6: it is Python on pydantic, which installs with g6. A model is
 the `g6.core.llm` caller you pass.
 
 ## Examples
+
+```g6-example op=classify_task
+{"goal":"Add two numbers"}
+```
+
+This is a classification, with no step run or answer checked.
 
 A simple run whose constraint passes, the same run with no constraint (unchecked), a failing constraint, and a
 free-text constraint refused before any step:

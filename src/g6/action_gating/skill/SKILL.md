@@ -1,25 +1,25 @@
 ---
 name: g6-action-gating
-description: Use when an agent proposes an outward action and needs a deterministic decision before acting, when a workflow must stay inside the bounds a person reviewed it for, or when the person wants per-run operation count limits and injected safeguards that can only tighten that decision.
+description: Use when an agent needs a deterministic gate before an outward action, a workflow must stay within reviewed bounds, or per-run count limits and injected safeguards must tighten that gate.
 ---
 
 # G6 action gate
 
-One pre-flight gate, decision vocabulary and audit store. It never performs the proposed action. Optional Python
-checks tighten the gate; operation budgets reserve counts and do not authorise outward acts.
+One pre-flight gate, decision vocabulary and audit store; it never acts. Python checks tighten it; budgets reserve
+counts without authorising outward acts.
 
 ## When to use it
 
 - Before sending, paying, promising, deleting, running code, deploying or changing permissions outside the conversation.
 - When an action depends on factual preconditions, a verification plan, coordination or world-state evidence.
 - When the person supplies count limits over `g6.csf.OPERATIONS`, trusted safeguard predicates or a finite model to check.
-- When a workflow was reviewed for some actions only, and must not drift beyond them: pass its review scope.
+- For a workflow reviewed for limited actions: pass its review scope.
 
 ## When not to use it
 
 - Routine repository changes: `coding_agent_gate.preflight`; a read-only lookup needs no outward-action approval.
 - Whole-run time, cost and kill-switch controls: `safety_engine`.
-- As the sole security boundary: the caller must obey the decision and provide trustworthy facts.
+- As a sole security boundary: callers must obey decisions and supply trustworthy facts.
 
 ## Ops
 
@@ -50,10 +50,10 @@ the op and pass `dry_run=false` to write through the block. These local ledger w
 A check/record preview writes nothing, reports `dry_run=true`, and never grants a reservation or reports an
 observation as recorded. With an installed policy its code is `G6_E_OPERATION_DRY_RUN`; read failures remain refusals.
 
-Known action profiles set risk floors; supplied risk can only raise them. Unknown actions or unknown reach need
-information. A `write_file` is reversible only when the action names a `checkpoint` or `backup` (at its top level or
-in `action_params`) that the gate can read itself: an absolute path that exists and is not the file being written.
-Otherwise its reversibility is unknown and it needs information; a `delete_file` is irreversible whatever it names.
+Known profiles set risk floors; supplied risk only raises them. Unknown actions/reach need information.
+A `write_file` is reversible only with a readable, existing absolute `checkpoint` or `backup` (top-level or in
+`action_params`) distinct from its target. Otherwise reversibility is unknown and needs information;
+`delete_file` remains irreversible.
 Declared authority is not observed authority. Secret-looking paths need human review. An irreversible,
 external or real-world action without a complete verification contract blocks; missing coordination or world state
 needs review. Unsupported factual preconditions can also block. The hypothesis context is used only when its existing

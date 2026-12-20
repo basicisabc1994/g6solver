@@ -1,6 +1,6 @@
 ---
 name: g6-workforce
-description: Use when a coding agent is about to fix a failing test or change a function in a local git repository and what counts as done must be frozen and confirmed by a person before the patch is written, so the patch is checked against that standard rather than against tests the agent can change.
+description: Use when a coding agent will fix a test or function in a local git repository: a person must confirm a frozen standard before patching, so checks use that standard rather than tests the agent can change.
 ---
 
 # G6 workforce

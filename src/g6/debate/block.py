@@ -17,6 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from g6.core.ai_block import AIBlock
+from g6.core.agent_guidance import ENVELOPE_CONTRACT
 from g6.core.maturity import component_maturity
 from g6.core.reliability_envelope import envelope_fields, warning_card
 from g6.core.result import Result
@@ -105,6 +106,8 @@ def _debated(transcript: Transcript, data: DebateInput) -> dict[str, Any]:
 @component_maturity("experimental", reason=RESEARCH)
 class DebateBlock(AIBlock[DebateInput, dict, dict]):
     """Research: a structured debate through one model, and two readings of agreement. No benefit has been measured."""
+
+    result_contract = ENVELOPE_CONTRACT
 
     def __init__(self, name: str = "debate", state: dict | None = None, llm: Any = None) -> None:
         super().__init__(name=name, state=state or {})

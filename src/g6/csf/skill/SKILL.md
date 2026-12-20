@@ -1,15 +1,13 @@
 ---
 name: g6-csf
-description: Use when an agent's plan could reach a harmful state and nobody has worked out how likely that is: write the agent as a small model of states and transition probabilities with the unsafe states named, then get an upper bound on reaching one within N steps, check a temporal property on a trace or on every path, check whether the plan's operations can be undone, or checkpoint a git working tree before risky edits.
+description: Use when a plan could reach harm: supply states, transition probabilities and unsafe labels to bound that risk within N steps, check temporal properties on a trace or every path, assess rollback, or checkpoint a git working tree before risky edits.
 ---
 
 # G6 safety bounds
 
-`g6.csf` computes safety bounds and checks on an agent model you supply: a finite Markov chain over named states with
-explicit transition probabilities and named unsafe states. It gives the union bound on reaching an unsafe state within
-N steps, finite-trace LTL, the composition of two bounds, rollback feasibility by operation name, a git checkpoint,
-and, with Z3, a check of an LTL property on every path of the model. Every number is computed on your model, never
-measured.
+`g6.csf` checks your finite Markov chain: named states, explicit transition probabilities and unsafe labels. It gives
+a union bound within N steps, finite-trace LTL, composition of bounds, rollback by operation name, git checkpoints,
+and, with Z3, LTL on every model path. Numbers are computed on your model, never measured.
 
 ## When to use it
 

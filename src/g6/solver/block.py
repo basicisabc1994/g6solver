@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from g6.core.ai_block import AIBlock
+from g6.core.agent_guidance import ENVELOPE_CONTRACT
 from g6.core.maturity import component_maturity
 from g6.core.reliability_envelope import envelope_fields, warning_card
 from g6.core.result import Result
@@ -169,6 +170,8 @@ _HANDLERS = {"steps": _steps, "classify_task": _classify, "profile_for": _profil
 @component_maturity("experimental", reason=RESEARCH)
 class SolverBlock(AIBlock[SolverBlockInput, dict, dict]):
     """Research: plan a goal over the fixed 15-step table, and run it over step values you supply."""
+
+    result_contract = ENVELOPE_CONTRACT
 
     def __init__(self, name: str = "solver", state: dict | None = None) -> None:
         super().__init__(name=name, state=state or {})

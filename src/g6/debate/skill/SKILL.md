@@ -24,6 +24,12 @@ optionally one more model call that judges agreement by meaning. Neither reading
 - You only want the most common of several samples: `reasoning.self_consistency` at the same number of calls is the
   cheaper baseline, and no benefit of a debate over it has been shown.
 
+## Ops
+
+- `run_debate`: the configured model runs role-named agents over a question, with optional rounds and context.
+- `overlap_agreement`: the lexical floor for a supplied transcript.
+- `judge_agreement`: the configured model's reading beside the floor, or the floor alone without a model.
+
 ## Python API
 
 - `run_debate`: runs `rounds` x `agents` turns in order, one `llm.complete` call each; each prompt holds the question,
@@ -96,6 +102,12 @@ Nothing outside G6: it is pure Python on the standard library. Model calls go on
 pass (`FakeLLM` in tests).
 
 ## Examples
+
+```g6-example op=overlap_agreement
+{"transcript":{"question":"Adopt the plan?","exchanges":[]}}
+```
+
+An empty transcript blocks with `G6_E_DEBATE_NO_CONTENT`; it establishes no agreement.
 
 Two agents, two rounds, four calls; the floor and the judge both read agreement, and a model that returns nothing
 leaves no usable turn, which blocks:
