@@ -115,7 +115,8 @@ def test_another_recordless_failure_is_not_assertion_evidence(tmp_path, monkeypa
                       "def test_cross():\n    raise AssertionErrorQuit()\n",
                       "class AssertionErrorQuit(bdb.BdbQuit):\n    pass\n")
     assert stored["test_outcomes"]["test_origin_probe.py::test_cross"]["call"] == "failed"
-    assert not stored["failure_records"]
+    # restated (lead ruling, 0.5.1): the producer omits empty failure-record maps.
+    assert "failure_records" not in stored
     _, problems = _read(None)
     assert any("not an assertion" in p for p in problems)
 
@@ -124,7 +125,8 @@ def test_another_recordless_failure_is_not_assertion_evidence(tmp_path, monkeypa
 def test_skip_and_xfail_inside_test_supply_no_assertion(tmp_path, monkeypatch, statement):
     stored = _session(tmp_path, monkeypatch, f"def test_cross():\n    {statement}\n")
     assert stored["test_outcomes"]["test_origin_probe.py::test_cross"]["call"] == "skipped"
-    assert not stored["failure_records"]
+    # restated (lead ruling, 0.5.1): the producer omits empty failure-record maps.
+    assert "failure_records" not in stored
 
 
 @pytest.mark.parametrize(("body", "helper", "origin"), [
