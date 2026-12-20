@@ -126,11 +126,12 @@ def test_progress_never_moves_a_parent_that_failed(tmp_path):
 CAPTURE = json.loads(Path(__file__).with_name("data").joinpath("subtest_reports_repair1.json").read_text())
 
 
-def captured_producer():
+def captured_producer(tmp_path):
     """Replay recorded reports without changing their attributes or writing progress to disk."""
     tree = ast.parse(rt._BOOT)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_Counted")
-    namespace = {"json": json, "counted": "unused"}
+    # restated (lead ruling, 0.5.1): recorder sidecars belong to this test's scratch directory.
+    namespace = {"json": json, "counted": str(tmp_path / "counted.json")}
     exec(compile(ast.Module(body=[cls], type_ignores=[]), "subtest-reporter", "exec"), namespace)
     counted = namespace["_Counted"]()
     counted.write = lambda: None
@@ -150,8 +151,8 @@ def captured_producer():
             "failed_ids": [], "setup_errors": {}, "rootdir": ""}
 
 
-def test_recorded_mixed_xfail_and_skip_reports_keep_distinct_counts():
-    value = captured_producer()
+def test_recorded_mixed_xfail_and_skip_reports_keep_distinct_counts(tmp_path):
+    value = captured_producer(tmp_path)
     assert value["subtests"] == CAPTURE["subtests"]
     progress = rt._progress(CAPTURE["junit"], SimpleNamespace(read_text=lambda **_: json.dumps(value)))
     assert {k: progress[k] for k in ("passed", "skipped")} == CAPTURE["progress"]
@@ -164,15 +165,15 @@ def test_recorded_mixed_xfail_and_skip_reports_keep_distinct_counts():
 
 
 @pytest.mark.parametrize("junit_skips", [0, 1])
-def test_progress_mixed_subtests_moves_only_existing_junit_skips(junit_skips):
-    value = captured_producer()
+def test_progress_mixed_subtests_moves_only_existing_junit_skips(junit_skips, tmp_path):
+    value = captured_producer(tmp_path)
     counts = {**CAPTURE["junit"], "skipped": junit_skips}
     got = rt._progress(counts, SimpleNamespace(read_text=lambda **_: json.dumps(value)))
     assert got["passed"] == junit_skips and got["skipped"] == 0
 
 
-def test_progress_mixed_subtests_keeps_a_failed_parents_skip():
-    value = captured_producer()
+def test_progress_mixed_subtests_keeps_a_failed_parents_skip(tmp_path):
+    value = captured_producer(tmp_path)
     node = "test_shapes.py::test_skip_and_pass"
     value["test_outcomes"][node]["call"] = "failed"
     value["failed_ids"] = [node]

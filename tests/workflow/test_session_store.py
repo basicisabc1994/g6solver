@@ -88,8 +88,7 @@ def test_index_refuses_bad_body(monkeypatch, bad):
         ss.load_session(SimpleNamespace(project=PROJECT), SESSION, TASK)
 
 
-def test_reservation_is_synced_while_locked_and_returns_before_append(monkeypatch):
-    from pathlib import Path
+def test_reservation_is_synced_while_locked_and_returns_before_append(monkeypatch, tmp_path):
     log, state = [], body()
     @contextmanager
     def lock(path):
@@ -102,7 +101,8 @@ def test_reservation_is_synced_while_locked_and_returns_before_append(monkeypatc
         log.append("write")
         assert json.loads(text) == dict(schema=ss.STATE_SCHEMA, version=1, index={**state, "next_seq": 1},
                                         accounting=accounting())
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
+    # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+    monkeypatch.setattr(ss, "session_path", lambda *args: (tmp_path / "unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "admit", lambda path: log.append("admit"))
     monkeypatch.setattr(ss, "_locked", lock)
@@ -278,14 +278,14 @@ def test_sequence_exhaustion_closed_index_and_durable_close(monkeypatch):
     assert writes[-1]["index"]["closed"] is True
 
 
-def test_accounting_is_durable_before_sequence_and_contains_no_events(monkeypatch):
-    from pathlib import Path
+def test_accounting_is_durable_before_sequence_and_contains_no_events(monkeypatch, tmp_path):
     writes = []
     usage = dict(schema="workflow_session_usage_v1", session_id=SESSION, event_count=1, new_bytes=1200,
                  runs=[[TASK, 12]])
     # LEAD NOTE (fu4, one atomic session state): accounting is durable together with the sequence, in the one
     # <session>.state.json document; it still contains only counters and run identities, no events.
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
+    # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+    monkeypatch.setattr(ss, "session_path", lambda *args: (tmp_path / "unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: body())
@@ -296,9 +296,8 @@ def test_accounting_is_durable_before_sequence_and_contains_no_events(monkeypatc
 
 
 @pytest.mark.parametrize("next_seq,count", [(0, 0), (4, 1)])
-def test_default_reservation_charges_gap_under_writer_gate_before_index(monkeypatch, next_seq, count):
+def test_default_reservation_charges_gap_under_writer_gate_before_index(monkeypatch, next_seq, count, tmp_path):
     # V-6/V-12: restoring the default must not restore an index-only write or lose existing usage.
-    from pathlib import Path
     writes, held = [], []
     state = {**body(), "next_seq": next_seq}
     usage = {**accounting(), "event_count": count}
@@ -312,7 +311,8 @@ def test_default_reservation_charges_gap_under_writer_gate_before_index(monkeypa
     def write(path, text):
         assert held == [SESSION + "writer", SESSION + policy.SESSION_STATE]
         writes.append((path.name, json.loads(text)))
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
+    # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+    monkeypatch.setattr(ss, "session_path", lambda *args: (tmp_path / "unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: dict(usage))
     monkeypatch.setattr(ss, "admit", lambda path: None)
@@ -369,15 +369,15 @@ def test_accounting_decoder_refuses_each_closed_boundary(monkeypatch, fault):
         ss.load_accounting(None, SESSION)
 
 
-def test_reservation_updates_current_task_and_preserves_accounting_order(monkeypatch):
+def test_reservation_updates_current_task_and_preserves_accounting_order(monkeypatch, tmp_path):
     # A08: a reservation in a second task must update the index's current task.
-    from pathlib import Path
     from tests.workflow.kit import OTHER_TASK
     writes = []
     state = {**body(), "next_seq": 4}
     usage = dict(schema=ss.ACCOUNTING_SCHEMA, session_id=SESSION, event_count=5, new_bytes=5000,
                  runs=[[TASK, 1], [OTHER_TASK, 2]])
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
+    # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+    monkeypatch.setattr(ss, "session_path", lambda *args: (tmp_path / "unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: state.copy())
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
@@ -2057,14 +2057,14 @@ def test_rl_i_busy_chain_keep_never_removes_other_entries(deletion_disk, monkeyp
     assert d.files[str(d.usage)] == saved
 
 
-def test_rl_k_unopenable_chain_lock_is_damage(monkeypatch):
-    from pathlib import Path
+def test_rl_k_unopenable_chain_lock_is_damage(monkeypatch, tmp_path):
     from g6.harness.workflow import _store
     def denied(path):
         raise PermissionError("private cannot open")
     monkeypatch.setattr(_store, "_locked", denied)
     with pytest.raises(_store.RecordUnreadable) as caught:
-        with _store.Chain(Path("unused")).open(write=False):
+        # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+        with _store.Chain((tmp_path / "unused")).open(write=False):
             pass
     assert type(caught.value) is _store.RecordUnreadable
 
@@ -2282,7 +2282,7 @@ def test_rl_c_session_directory_reparse_point_is_never_listed(deletion_disk, mon
     assert d.lc._session_paths(d.record) == []
 
 
-def test_rl_l_preserving_write_uses_an_expiry_discoverable_part(monkeypatch):
+def test_rl_l_preserving_write_uses_an_expiry_discoverable_part(monkeypatch, tmp_path):
     import re
     from pathlib import Path
     from g6.harness.workflow import _store, policy
@@ -2293,7 +2293,8 @@ def test_rl_l_preserving_write_uses_an_expiry_discoverable_part(monkeypatch):
         raise OSError("injected write interruption")
     monkeypatch.setattr(_store.os, "open", refuse)
     with pytest.raises(OSError):
-        _store._replace_bytes(Path("unused") / (SESSION + policy.SESSION_SUFFIX), b"data", preserve_part=True)
+        # restated (lead ruling, 0.5.1): isolate this synthetic path from other test files.
+        _store._replace_bytes((tmp_path / "unused") / (SESSION + policy.SESSION_SUFFIX), b"data", preserve_part=True)
     assert len(attempted) == 1
     assert re.fullmatch(r"[0-9a-f]{64}\.json\.part", attempted[0].name)
 
