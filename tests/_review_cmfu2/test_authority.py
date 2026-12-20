@@ -31,7 +31,11 @@ def oracle(root, selection="test_api.py", collect_only=True, extra=()):
         args.append("--collect-only")
     args.extend(extra)
     env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
-    command = [sys.executable, "-I", "-B", "-X", "utf8", "-c", repo_tests._COLLECTION_BOOT,
+    # restated (lead ruling, 0.5.1): the 0.5.0 bootstrap is longer than a Windows command line allows (WinError 206),
+    # so it runs from a file, as repo_tests runs it.
+    bootstrap = own / "bootstrap.py"
+    bootstrap.write_text(repo_tests._COLLECTION_BOOT, encoding="utf-8")
+    command = [sys.executable, "-I", "-B", "-X", "utf8", str(bootstrap),
                json.dumps([str(root)]), "0", "", "", str(counted), str(variables),
                str(own / "loaded.json"), str(repo_tests.LOADED_LIMIT), str(root), *args]
     ran = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)

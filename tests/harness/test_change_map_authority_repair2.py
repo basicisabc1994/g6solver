@@ -8,7 +8,8 @@ import pytest
 
 from g6.harness import change_map
 from g6.workforce import repo_tests
-from tests._review_cmfu2.test_authority import API, NODE, mapped, oracle
+from tests._review_cmfu2.test_authority import API, NODE, mapped
+from tests.collection_oracle import oracle
 from tests._review_changemap1.test_review import repository
 from tests.harness.test_change_map import change, target
 

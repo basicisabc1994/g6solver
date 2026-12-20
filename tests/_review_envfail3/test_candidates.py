@@ -209,7 +209,11 @@ def _bootstrap(tmp_path, body, conftest=""):
     counted, loaded = tmp_path / "counted.json", tmp_path / "loaded.json"
     child_env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     child_env.pop("PYTEST_ADDOPTS", None)
-    argv = [sys.executable, "-I", "-B", "-c", repo_tests._BOOT,
+    # restated (lead ruling, 0.5.1): the 0.5.0 bootstrap is longer than a Windows command line allows (WinError 206),
+    # so it runs from a file, as repo_tests runs it.
+    bootstrap = tmp_path / "bootstrap.py"
+    bootstrap.write_text(repo_tests._BOOT, encoding="utf-8")
+    argv = [sys.executable, "-I", "-B", str(bootstrap),
             json.dumps([str(repository)]), "0", "", "", str(counted), str(config), str(loaded), "1000",
             "-q", "-c", str(pytest_config), "-p", "no:cacheprovider", "--capture=sys", "--confcutdir=" + str(repository),
             "--rootdir=" + str(repository), str(repository / "test_data.py")]

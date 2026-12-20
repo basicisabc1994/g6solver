@@ -255,7 +255,8 @@ def test_installed_typing_subscript(annotation, repository_type):
 @pytest.mark.parametrize("base", ["unittest.TestCase", "Check"])
 def test_honest_installed_base_sibling_is_exercised(tmp_path, base):
     """An installed constructor alone must not discard a collected sibling."""
-    from tests._review_cmfu3.helpers import HONEST_API, scenario
+    from tests._review_cmfu3.helpers import HONEST_API
+    from tests.collection_oracle import scenario
 
     source = ("import unittest\nfrom unittest import TestCase as Check\nfrom api import neighbour\n"
               "class TestAPI(" + base + "):\n    def test_call(self):\n        assert neighbour() == 2\n")

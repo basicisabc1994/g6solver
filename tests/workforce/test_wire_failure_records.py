@@ -138,13 +138,25 @@ def _bootstrap_probe(tmp_path: Path, statement: str):
     counted, loaded, xml = tmp_path / "counted.json", tmp_path / "loaded.json", tmp_path / "report.xml"
     env_file = tmp_path / "env.json"
     env_file.write_text(json.dumps({"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}), encoding="utf-8")
-    child = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", rt._BOOT, json.dumps([str(tmp_path)]), "0", "", "",
+    # restated (lead ruling, 0.5.1): transport the full bootstrap by file and retain real launch custody.
+    bootstrap = tmp_path / "bootstrap.py"
+    bootstrap.write_text(rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = 'fixture-run'", 1), encoding="utf-8")
+    command = [sys.executable, "-X", "utf8", str(bootstrap), json.dumps([str(tmp_path)]), "0", "", "",
          str(counted), str(env_file), str(loaded), str(rt.LOADED_LIMIT), "test_bootstrap_probe.py", "-q",
-         "--basetemp", str(tmp_path / "pytest-tmp"), "--junitxml", str(xml)],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
+         "--basetemp", str(tmp_path / "pytest-tmp"), "--junitxml", str(xml)]
+    with subprocess.Popen(command, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8") as running:
+        try:
+            out, err = running.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            running.kill()
+            running.communicate()
+            raise
+        pid = running.pid
+        child = subprocess.CompletedProcess(command, running.returncode, out, err)
     assert child.returncode == 1, child.stdout + child.stderr
-    counts = rt._counts(xml, tmp_path, (tmp_path,), rt._failure_records(counted))
+    counts = rt._counts(xml, tmp_path, (tmp_path,), rt._failure_records(counted),
+                        capture_nonce="fixture-run", capture_pid=pid)
     assert counts is not None
     assert (counts["passed"], counts["failures"], counts["errors"]) == (303, 1, 0)
     progress = rt._progress(counts, counted)
