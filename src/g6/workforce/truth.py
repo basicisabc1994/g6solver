@@ -327,7 +327,7 @@ def _test_selection_error(nodeid: str) -> str:
     Parameter ids use the same literal alphabet. No option, argument file, glob,
     stream, drive, whitespace or alternate separator can reach pytest, even after ``--``.
     """
-    component = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+    component = r"\.*[A-Za-z0-9_][A-Za-z0-9_.-]*"
     name = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.-]+\])?"
     prefix = "G6_E_INPUT_VALIDATION: A test selection must "
     if not isinstance(nodeid, str):
@@ -364,7 +364,7 @@ def _test_selection_error(nodeid: str) -> str:
     if ":" in head or "::$" in nodeid or any(":" in part for part in tail.split("::")):
         return prefix + "contain no stream or single-colon spelling."
     if re.fullmatch(rf"{component}(?:/{component})*", head) is None:
-        return prefix + ("use nonempty path components starting with a letter, digit or '_', followed only "
+        return prefix + ("use nonempty path components with optional leading dots then a letter, digit or '_', followed only "
                          "by letters, digits, '_', '.' or '-'.")
     if sep:
         for part in tail.split("::"):
