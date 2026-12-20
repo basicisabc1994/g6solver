@@ -21,3 +21,6 @@ tests/harness/frozen_db65ca1/** text eol=lf
 
 # Roster references pin exact problem bytes; Windows checkouts must preserve their LF line endings.
 examples/roster/** text eol=lf
+
+# Completion-certificate goldens include deliberately noncanonical bytes; keep each fixture byte for byte.
+tests/completion_certificate/golden/** -text
