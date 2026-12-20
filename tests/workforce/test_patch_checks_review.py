@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from g6.workforce import patch_checks, repo_tests
+from tests.host_guard import restore_host_guard
 
 
 def change(before, after):
@@ -25,6 +26,7 @@ def test_a_real_change_s_sources_are_compared(tmp_path, monkeypatch):
     import subprocess
 
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(patch_checks, "_observe", lambda *a, **k: pytest.fail("unsupported input executed"))
 
     def git(*args):

@@ -18,6 +18,8 @@ import weakref
 
 import pytest
 
+from tests.host_guard import restore_host_guard
+
 ABORTS = [KeyboardInterrupt, SystemExit, asyncio.CancelledError, GeneratorExit]
 DOORS = ["python", "mcp"]
 COMPLETERS = ["python", "mcp", "doctor"]
@@ -274,6 +276,7 @@ def test_statement_stop_reraises_and_leaves_only_owned_closed_scratch(home, monk
     for entry in left:
         assert entry.name.startswith(own) and component._RUN_OWNER.fullmatch(entry.name), entry.name
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     for entry in left:
         shutil.rmtree(entry)  # an fd still open would make this fail on Windows
     for ref in streams:
@@ -365,6 +368,7 @@ def test_cleanup_diagnostic_names_only_the_cleanup_failure(home, monkeypatch, ca
     except KeyboardInterrupt as exc:
         assert exc is original
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     for entry in scratch(home).iterdir():
         shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
     cleanup =[r.getMessage() for r in caplog.records if getattr(r, "code", None) == component.CLEANUP_FAILED]
