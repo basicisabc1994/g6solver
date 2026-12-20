@@ -32,7 +32,7 @@ def test_monkeypatch_undo_restores_the_host_guard():
         ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--',
          'tests/**/*.py', 'tests/*.py'], cwd=root, text=True).splitlines()
     unsafe = [f'{rel}:{line}' for rel in sorted(set(paths))
-              for line in unsafe_undos((root / rel).read_text(encoding='utf-8'))]
+              for line in unsafe_undos((root / rel).read_text(encoding='utf-8-sig'))]
     assert not unsafe, 'undo removes the autouse host guard: ' + ', '.join(unsafe)
 
 

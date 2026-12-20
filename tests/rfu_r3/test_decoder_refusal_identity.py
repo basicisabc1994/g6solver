@@ -2,6 +2,8 @@
 """A refusal crosses decoder copy boundaries without becoming an unrelated error."""
 from __future__ import annotations
 
+from tests.tracked_sources import python_files
+
 import ast
 import copy
 import importlib.util
@@ -223,7 +225,7 @@ def test_inventory_requires_the_shared_rule_at_every_handler_and_type_assertion(
     assert set(_sync().COPIES) == COPIES
     seen = set()
     for folder in ("src", "tests"):
-        for path in sorted((ROOT / folder).rglob("*.py")):
+        for path in python_files(ROOT, folder):
             relative = path.relative_to(ROOT).as_posix()
             imports, bare, assertions, rules = _inventory(ast.parse(path.read_bytes()))
             assert not bare, (relative, bare, "except uses nominal identity instead of the refusal rule")

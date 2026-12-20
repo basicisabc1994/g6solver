@@ -5,6 +5,8 @@ second, so two renders of the same arguments differ in that one text whenever a 
 between them. The frozen-renderer differentials render twice and compare every text; they now read one fixed instant
 for both renders, as they already fix the request-id source. Shown here with a clock the test sets, never a wait.
 """
+
+from tests.tracked_sources import python_files
 import ast
 import copy
 import inspect
@@ -61,8 +63,8 @@ def test_inventory_every_test_that_renders_a_captured_reply_twice_fixes_its_cloc
     """From the tests' code: each function that replaces ``patch_review._reply`` to capture its arguments and renders
     them again reads one instant (it replaces ``patch_review.time``), so no boundary can fall between its renders."""
     found = {}
-    for path in sorted(TESTS.rglob('test_*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
+    for path in python_files(TESTS.parent, 'tests', 'test_*.py'):
+        tree = ast.parse(path.read_text(encoding='utf-8-sig'))
         for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
             replaced = {ast.literal_eval(call.args[1]) for call in ast.walk(function)
                         if isinstance(call, ast.Call) and ast.unparse(call.func).endswith('.setattr')

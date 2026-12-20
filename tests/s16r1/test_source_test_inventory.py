@@ -5,6 +5,8 @@ The scan includes all test files (a superset of the changed-module importers),
 follows file-local helpers and fixtures, and reads pointer kinds from the tool
 schema inventory. New cases cannot silently inherit a business-test exemption.
 """
+
+from tests.tracked_sources import python_files
 import ast
 import hashlib
 import json
@@ -35,7 +37,7 @@ def named_fixtures(nodes):
 
 def scan(files=None):
     found = {}
-    for path in files or sorted((ROOT / 'tests').rglob('*.py')):
+    for path in files or python_files(ROOT):
         source = path.read_text(encoding='utf-8-sig')
         tree = ast.parse(source)
         functions = {}
@@ -103,7 +105,7 @@ def scan(files=None):
                 reviewed_code = source + '\n'.join(ast.dump(n, **_DUMP) for helper in sorted(visited & functions.keys())
                                                     for n in functions[helper])
                 if fixtures:
-                    reviewed_code += (ROOT / 'tests/conftest.py').read_text(encoding='utf-8')
+                    reviewed_code += (ROOT / 'tests/conftest.py').read_text(encoding='utf-8-sig')
                 found[rel + '::' + name] = {'calls': sorted(calls), 'fixtures': sorted(fixtures),
                                            'helpers': sorted(visited & functions.keys()),
                                            'fingerprint': hashlib.sha256(reviewed_code.encode()).hexdigest()}
@@ -112,7 +114,7 @@ def scan(files=None):
 
 def test_source_bearing_tests_have_explicit_consent_dispositions():
     actual = scan()
-    recorded = json.loads(MANIFEST.read_text(encoding='utf-8')) if MANIFEST.exists() else {}
+    recorded = json.loads(MANIFEST.read_text(encoding='utf-8-sig')) if MANIFEST.exists() else {}
     assert actual.keys() == recorded.keys(), (
         'Source-bearing tests need a granted or intentional-withheld review',
         sorted(actual.keys() - recorded.keys()), sorted(recorded.keys() - actual.keys()))
@@ -131,7 +133,7 @@ def test_a_new_pointer_test_is_not_in_the_reviewed_inventory(tmp_path):
     new.write_text("async def test_private(client):\n"
                    "    await client.call_tool('g6_review_patch', {'repo': 'synthetic'})\n")
     assert scan([new])['test_new.py::test_private']['calls'] == ['mcp:g6_review_patch']
-    recorded = json.loads(MANIFEST.read_text(encoding='utf-8')) if MANIFEST.exists() else {}
+    recorded = json.loads(MANIFEST.read_text(encoding='utf-8-sig')) if MANIFEST.exists() else {}
     assert 'test_new.py::test_private' not in recorded
 
 
