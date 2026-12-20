@@ -4,6 +4,10 @@ before any arm, pinning what frozen.json pins, keeping what it replaced beside i
 task. The 2026-11-17 drafts, on moment fixtures, stay unbound."""
 from __future__ import annotations
 
+# restated (lead ruling, 0.5.1): historical amendments check their retained 0.5.0 snapshot;
+# test_routing_051_repair_amendment checks the current route bytes and pins exactly.
+from tests.validation.routing_history import integration_routes
+
 import importlib.util
 import sys
 from pathlib import Path
@@ -45,7 +49,7 @@ INTEGRATION_050 = HERE / "amendments/2026-12-06/routing_050_integration_rebind.j
 
 
 def _before_semantic() -> dict:
-    return {**run.route_digests(),
+    return {**integration_routes(),
             **{route: row["before"] for route, row in freeze.read(INTEGRATION_050)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},

@@ -4,6 +4,10 @@ any arm, pins what frozen.json pins, keeps what it replaced beside it, binds eve
 task."""
 from __future__ import annotations
 
+# restated (lead ruling, 0.5.1): historical amendments check their retained 0.5.0 snapshot;
+# test_routing_051_repair_amendment checks the current route bytes and pins exactly.
+from tests.validation.routing_history import integration_routes, integration_tasks
+
 import importlib.util
 import sys
 from pathlib import Path
@@ -50,7 +54,7 @@ INTEGRATION_050 = HERE / "amendments/2026-12-06/routing_050_integration_rebind.j
 
 
 def _before_semantic() -> dict:
-    return {**run.route_digests(),
+    return {**integration_routes(),
             **{route: row["before"] for route, row in freeze.read(INTEGRATION_050)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
             **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
@@ -106,7 +110,7 @@ def test_every_route_is_bound_as_it_stands_and_no_task_changed():
     assert now["tasks"] == before["tasks"]
     learn = freeze.read(LEARN)["routes"]
     # "review" is the release amendment's (RELEASE, below), which replaced REVIEW's
-    assert run.load_tasks()["routes"] == {**now["routes"],
+    assert integration_tasks()["routes"] == {**now["routes"],
                                           **{route: row["after"] for route, row in
                                              freeze.read(CONSENT_DISCOVER)["routes"].items()},
                                           "select": freeze.read(REPAIR)["routes"]["select"]["after"],

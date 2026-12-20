@@ -1,0 +1,8 @@
+{
+  "retired": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "c61011a65442065a8c967cf643c48b59a308ac59e0fc89bd774403f66267f64c"
+  },
+  "reason": "Lead-authorized 0.5.1 repair (rounds 2 and 3), 2026-12-20: rebind the routing surfaces after the 0.5.0 integration and the 0.5.1 repairs. Keep every task, budget, expected call, completion rule and bar unchanged. The earlier amendments remain history. No model session was run by this repair; this rebind supplies no routing score or certificate. Changes include the exposed research components, updated routing guidance (the root skill's tool-family table and side notes moved into the references its routes link), and concise tool descriptions. Only the route input digests change.",
+  "digest": "39b0312261cdcec7cb9751cf795a4d33f3a65522a2c8dac774c2bd3e94278cd4"
+}

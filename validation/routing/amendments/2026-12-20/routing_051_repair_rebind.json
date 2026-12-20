@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-20",
+  "before_any_arm": true,
+  "reason": "Lead-authorized 0.5.1 repair (rounds 2 and 3), 2026-12-20: rebind the routing surfaces after the 0.5.0 integration and the 0.5.1 repairs. Keep every task, budget, expected call, completion rule and bar unchanged. The earlier amendments remain history. No model session was run by this repair; this rebind supplies no routing score or certificate. Changes include the exposed research components, updated routing guidance (the root skill's tool-family table and side notes moved into the references its routes link), and concise tool descriptions. Only the route input digests change.",
+  "previous_pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "c61011a65442065a8c967cf643c48b59a308ac59e0fc89bd774403f66267f64c"
+  },
+  "pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "02c5d4d9c6028ccb3cc14a376c9385e3914b8b66f7d857e4ec90a69ed1598ea0"
+  },
+  "retired": {
+    "tasks.json": "tasks.retired-c61011a65442.json",
+    "frozen.json": "frozen.retired-39b0312261cd.json"
+  },
+  "routes": {
+    "abstraction": {
+      "before": "96c00a1a9ef26903f84becfd4b5482a82bfdb0e75b198ae0ba0a3f50a3436529",
+      "after": "2a26ee06f359acaf24e90ca725c9a51246858a3afd8891775f102fc91e5048af"
+    },
+    "discover": {
+      "before": "488d6ef6d8015be471e1e3ae719201bdfb068dbb87766f3e2ccd9a5829a74f95",
+      "after": "4787f0095941ee6cfafb5194be994e0ec9c2a6dc05ec0633488ada57f5379dd7"
+    },
+    "every-route": {
+      "before": "ed5be0fbd0a85967515d14bb6f9ebf9de9620d978a3497622679ef10c4908a78",
+      "after": "e169b9d34937d3f0e5e07390f494b990eb26466d12dba323ebaa1770e486bc38"
+    },
+    "improve": {
+      "before": "4ab748fce09ac96b20c43f45a8fad8028efe3fc1c5c94ba9438892368751fe69",
+      "after": "5cc6a4d33d3adc4189e8d256cb5d70019ec05ed5c986af714292996cc459d9b2"
+    },
+    "mission": {
+      "before": "df2f2c27c771d27cd0b3e970fca93fdaec5a3728cdb30a1c09ef5e92f3313377",
+      "after": "26f990f06bde432a01b8709b9254c9c84d9b0770e937e7f2a3da4b906c910c50"
+    },
+    "review": {
+      "before": "214a5cb6f4210858a07c61c9a4fa1ba1e7e95328dbd06476458b617518fa13d0",
+      "after": "2dc33e87e52ee7b60657da51fb71addbc5982989aa1a07dbc0f1ad1a795d1d6c"
+    },
+    "select": {
+      "before": "6d956f27785e15d99a3634f429994f31e21751ab85278b1d599b086123321be8",
+      "after": "42c45a08117b2d451f89846cfc8b494af9bc2a4050e9071aca9c31ad40779e1a"
+    }
+  },
+  "tasks": "Every task, budget, expected call, completion rule and bar retained unchanged.",
+  "rulings": [
+    "Build brief round 2, step 6 authorizes one routing amendment.",
+    "Earlier rulings, including S-1, are unchanged by this repair.",
+    "No model session was run by this repair; no measured result is claimed."
+  ]
+}

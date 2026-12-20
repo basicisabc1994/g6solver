@@ -4,6 +4,10 @@ arm, pins what frozen.json pins, keeps what it replaced beside it, rebinds the r
 update moves, as they stand, and changes no other route, no task and no bar."""
 from __future__ import annotations
 
+# restated (lead ruling, 0.5.1): historical amendments check their retained 0.5.0 snapshot;
+# test_routing_051_repair_amendment checks the current route bytes and pins exactly.
+from tests.validation.routing_history import integration_pins, integration_routes
+
 import importlib.util
 import sys
 from pathlib import Path
@@ -43,7 +47,7 @@ def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
     assert rebind["pins"] == latest["previous_pins"]
     newest = freeze.read(INTEGRATION_050)
     assert latest["pins"] == newest["previous_pins"]
-    assert newest["pins"] == freeze.read(run.PINS)
+    assert newest["pins"] == integration_pins()
     assert later["pins"]["bars_digest"] == record["pins"]["bars_digest"]
     previous = freeze.read(HERE / later["retired"]["tasks.json"])
     assert previous["digest"] == freeze.digest(previous["retired"]) == record["pins"]["tasks_digest"]
@@ -75,7 +79,7 @@ def test_only_the_review_and_every_route_digests_are_rebound_as_they_stand_and_n
     now = freeze.read(HERE / freeze.read(SEMANTIC)["retired"]["tasks.json"])["retired"]
     before = freeze.read(HERE / record["retired"]["tasks.json"])["retired"]
     assert freeze.digest(now) == record["pins"]["tasks_digest"]
-    assert now["routes"] == {**run.route_digests(),
+    assert now["routes"] == {**integration_routes(),
                              **{route: row["before"] for route, row in freeze.read(INTEGRATION_050)["routes"].items()},
                              **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
                              **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
