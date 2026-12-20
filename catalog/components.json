@@ -2015,6 +2015,7 @@
     "surface": "python + mcp tools",
     "ops": [],
     "requires": [
+      "context",
       "evidence",
       "formal",
       "harness",
