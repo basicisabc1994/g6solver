@@ -45,6 +45,10 @@ _PURPOSES = {
 
 def short_description(name: str, guidance: str) -> str:
     """The listing's description: the tool's purpose, the one rule it must not lose, and where its details are."""
+    from g6.skills import routing
+
+    if f"mcp:g6/{name}" not in routing.load().entries:
+        return guidance
     lead = re.split(r"(?<=[.!?])\s+", " ".join(guidance.split()), maxsplit=1)[0]
     purpose = _PURPOSES.get(name, lead)
     rule = "Do not upgrade reliability or answer consent dialogs."

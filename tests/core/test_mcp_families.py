@@ -34,6 +34,16 @@ def _registered() -> dict:
     return dict(registrations._listed(build_server()))
 
 
+def test_third_party_tools_keep_their_description_without_a_g6_purpose():
+    from g6.mcp.families import short_description
+
+    assert short_description("third_party_tool", "") == ""
+    description = "Third party guidance. " * 50
+    assert short_description("third_party_tool", description) == description
+    with pytest.raises(ValueError, match="concise tool purpose"):
+        short_description("g6_find", "")
+
+
 def test_a_connected_client_lists_short_descriptions_that_point_to_describe():
     full = _registered()
 
