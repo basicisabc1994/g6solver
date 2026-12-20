@@ -91,6 +91,8 @@ __all__ = ["DEFAULT_VENTURE", "Approver", "NotConfirmed", "allow_execution", "an
 #: How each refusal this component writes is repaired (``g6.core.refusals``): code -> who fixes it, and
 #: G6's words where they are not the class's own. A census test holds every code it writes to one entry.
 __g6_refusals__ = {
+    "G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED": ("person",
+        "Only the person can grant execution of a learned probe; ask them and stop until they decide."),
     "G6_E_CAPABILITY_UNAVAILABLE": ("tool:g6_select",
         "The step needs a capability this server does not offer: pick another call for the task."),
     "G6_E_CONFIG_INVALID": ("person",

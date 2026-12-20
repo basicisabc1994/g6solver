@@ -359,6 +359,11 @@ OVERLAY: dict[str, dict[str, Any]] = {
     },
 }
 LAYERS: dict[str, tuple[str, ...]] = {
+    "G6_E_IMPROVEMENT_STATE_UNREADABLE": ("none", "harness"),
+    "G6_E_IMPROVEMENT_STORE_LINK_BROKEN": ("none", "harness"),
+    "G6_E_IMPROVEMENT_STORE_UNREADABLE": ("none", "harness"),
+    "G6_E_WORKFLOW_APPROVAL_EXISTS": ("person", "harness", "wait"),
+    "G6_E_WORKFLOW_EVENT_ID_CONFLICT": ("none", "harness"),
     # G6's hook-integration refusals; wire event names and shapes stay in the client adapter.
     "G6_E_CODEX_HOOK_CONFIG": ("person", "harness",
         "The hook configuration could not be changed or inspected safely. Tell the person; leave the file as it is."),
