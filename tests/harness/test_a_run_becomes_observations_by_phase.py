@@ -337,6 +337,8 @@ READERS = {
     # LEAD NOTE 2026-12-01 (R-F2 point 2): _assess.structural_results, the one structural loop, is a new reader
     ("patch_review.py", "structural_results"): "a structural check's verdict, read from the files: no run",
     ("patch_review.py", "unusable"): RUN,
+    # 0.5.0 (15dab693): environment failures name a cause only for a run G6 believes; it reads that run's verdict alone
+    ("patch_review.py", "environmental"): RUN + " (whether G6 believes the run before it names an environment cause)",
     ("patch_review.py", "infer"): RUN + " (the coding gate's test runs, as exit codes)",
     ("patch_review.py", "_gate"): "the coding gate's own verdict: no run's",
     ("patch_review.py", "_not_loaded"): ("a check's verdict entry at the base commit (_verdicts'), made not_run where "
