@@ -2356,6 +2356,10 @@ args = sys.argv[9:]
 del sys.argv[1:9]
 _g6_nonce = _G6_CAPTURE_NONCE
 _g6_owner = {"nonce": _g6_nonce, "pid": os.getpid(), "ppid": os.getppid()}
+try:
+    _g6_owner["pid_namespace"] = os.readlink("/proc/self/ns/pid")
+except (OSError, AttributeError):
+    pass
 # A separate startup receipt distinguishes a real child from legacy fixture-only readers.
 # It precedes repository code, including executable .pth files loaded by conftest.
 for index, arg in enumerate(args):
@@ -3667,10 +3671,14 @@ JUNIT_BYTES = 1024 * 1024 * 1024
 JUNIT_ELEMENTS = 10_000_000
 
 
-def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[dict, str]:
+def _import_capture(report: Path, nonce: str | None, pid: int | None, *,
+                    backend: str | None = None, parent_namespace: str | None = None) -> tuple[dict, str]:
     """Bind both child artifacts to the parent's nonce and observed process identity.
 
     A Windows venv launcher starts the interpreter as its direct child. Accept that one hop only.
+    For bubblewrap only, a different recorded pid namespace explains the host-pid
+    mismatch. The run nonce and the two child artifacts must still agree; absent
+    namespace evidence retains the ordinary host-pid check.
     Same-process code can imitate these values; this is not protection against that known limit.
     Fixture readers have no roots-only exemption.
     """
@@ -3689,7 +3697,13 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
     owner_ppid = owner.get("ppid")
     if type(owner_ppid) is not int or owner_ppid <= 0:
         owner_ppid = None
-    if owner["pid"] != pid and owner_ppid != pid:
+    namespace = owner.get("pid_namespace")
+    namespaced = (backend == "bubblewrap" and type(namespace) is str
+                  and re.fullmatch(r"pid:\[[0-9]+\]", namespace) is not None
+                  and type(parent_namespace) is str
+                  and re.fullmatch(r"pid:\[[0-9]+\]", parent_namespace) is not None
+                  and namespace != parent_namespace)
+    if owner["pid"] != pid and owner_ppid != pid and not namespaced:
         return {}, "startup owner does not match this run"
     try:
         envelope = _decode_json(capture.read_text(encoding="utf-8"))
@@ -3703,6 +3717,8 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
         capture_ppid = None
     if capture_ppid != owner_ppid:
         return {}, "capture parent pid does not match startup receipt"
+    if envelope.get("pid_namespace") != namespace:
+        return {}, "capture pid namespace does not match startup receipt"
     def structured(context: dict) -> bool:
         failure = context.get("failure")
         return (type(failure) is dict and type(failure.get("kind")) is str
@@ -3736,7 +3752,8 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
 
 def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
             records: dict[str, list[dict[str, str]]] | None = None, *, capture_nonce: str | None = None,
-            capture_pid: int | None = None) -> dict | None:
+            capture_pid: int | None = None, capture_backend: str | None = None,
+            capture_parent_namespace: str | None = None) -> dict | None:
     """pytest's own tallies from its JUnit report, or None when it wrote none that can be read. One outcome per test
     (its ``<testcase>`` elements, by class and name: pytest writes a second one for a test that failed and then
     errored in its teardown): a failure, else an error, else a skip, else a pass (review I1; a test interrupted before
@@ -3755,7 +3772,8 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
         root = read_xml(report, limit=JUNIT_BYTES, elements=JUNIT_ELEMENTS)
     except (OSError, ValueError):
         return None
-    imports, custody_error = _import_capture(report, capture_nonce, capture_pid)
+    imports, custody_error = _import_capture(report, capture_nonce, capture_pid,
+                                            backend=capture_backend, parent_namespace=capture_parent_namespace)
     contexts = {}
     for node, context in imports.items():
         # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
@@ -4815,6 +4833,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         if said:
             raise RepoRefused(ISOLATION_UNAVAILABLE, said, isolation=isolation)
         launched = {}
+        parent_namespace = None
+        if isolation.get("backend") == "bubblewrap":
+            try:
+                parent_namespace = os.readlink("/proc/self/ns/pid")
+            except (OSError, AttributeError):
+                pass  # No namespace evidence: retain the ordinary pid check.
         try:
             if deadline is not None:
                 bound = min(bound, _copy_remaining(deadline))
@@ -4834,7 +4858,9 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         else:
             output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries),
                                                   records=_failure_records(counted), capture_nonce=capture_nonce,
-                                                  capture_pid=launched.get("pid"))
+                                                  capture_pid=launched.get("pid"),
+                                                  capture_backend=isolation.get("backend"),
+                                                  capture_parent_namespace=parent_namespace)
             progress = _progress(counts or {}, counted)
             hints = environment_failure.candidates(progress.get("failure_messages") or {}) if not collect_only else {}
             observed = progress.pop("git_errors", {}) if not collect_only else {}
