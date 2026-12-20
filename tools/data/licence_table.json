@@ -120,6 +120,10 @@
    "licence": "BSD-3-Clause",
    "source": "its PyPI metadata names no licence; the LICENSE.txt the minikanren 1.0.5 wheel carries (licenses/LICENSE.txt in its dist-info, read 2026-10-22) is the three-clause BSD licence, Copyright (c) 2019 Brandon T. Willard and (c) 2012 Matthew Rocklin"
   },
+  "pytest-timeout": {
+   "licence": "MIT",
+   "source": "its 2.4.0 metadata says License: MIT with the classifiers 'License :: OSI Approved :: MIT License' and 'License :: DFSG approved', which names no licence, so the table cannot place it; the LICENSE file the pytest-timeout 2.4.0 wheel carries (licenses/LICENSE in its dist-info, read 2026-12-20) is the MIT License, Copyright (C) 2012, 2014 Floris Bruynooghe"
+  },
   "smolagents": {
    "licence": "Apache-2.0",
    "source": "its metadata names no licence; the LICENSE file the smolagents 1.26.0 wheel carries (licenses/LICENSE in its dist-info, read 2026-10-21) is the Apache License, Version 2.0"
