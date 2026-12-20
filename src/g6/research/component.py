@@ -305,6 +305,15 @@ def _scratch_folder() -> Path:
 
     def local_spelling(text: str) -> str:
         """One lexical gate, before even expanduser can inspect a configured root."""
+        if os.name != "nt":
+            # A double leading slash can name an implementation-defined network
+            # root. Keep Windows share/device spellings and rewritten parents
+            # out of the POSIX branch too, before any lookup follows them.
+            if (not text.startswith("/") or text.startswith("//") or "\\" in text
+                    or re.search(r"[\x00-\x1f\x7f]", text)
+                    or os.path.normpath(text) != text):
+                raise PathRefused("home unavailable: a local absolute state home is required")
+            return text
         text = text.replace("/", "\\")
         if text.startswith("\\\\?\\"):
             text = text[4:]
@@ -335,7 +344,7 @@ def _scratch_folder() -> Path:
         unknown and cyclic targets are refused rather than resolved to find out.
         """
         text = local_spelling(text)
-        key = text.casefold()
+        key = text.casefold() if os.name == "nt" else text
         if depth >= 32 or key in seen:
             raise PathRefused("home unavailable: the state home's links could not be checked")
         path = Path(text)

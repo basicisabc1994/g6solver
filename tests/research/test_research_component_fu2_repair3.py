@@ -249,6 +249,8 @@ def test_home_links_are_checked_before_resolve(home, monkeypatch, kind, position
     safe = home.parent / "safe"
     safe.mkdir()
     if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("Windows junctions require _winapi")
         import _winapi
         _winapi.CreateJunction(str(safe), str(home))
     else:
