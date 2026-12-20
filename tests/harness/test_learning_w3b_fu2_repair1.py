@@ -228,7 +228,10 @@ def test_run_threads_launched_pid_to_capture_reader(monkeypatch, tmp_path):
         kwargs["log"].write_text("", encoding="utf-8")
         return 2
 
-    def counts(report, tree, roots, records=None, *, capture_nonce=None, capture_pid=None):
+    # restated (lead ruling, 0.5.1): R1 also threads the confinement backend and the parent's pid namespace to the
+    # capture reader; this double takes them so the pid and nonce threading below is still what is checked.
+    def counts(report, tree, roots, records=None, *, capture_nonce=None, capture_pid=None, capture_backend=None,
+               capture_parent_namespace=None):
         observed.update(nonce=capture_nonce, pid=capture_pid)
         return None
 

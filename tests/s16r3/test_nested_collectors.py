@@ -63,10 +63,12 @@ def test_every_nested_entry_preserves_outer_origins(origin, entry, tmp_path, mon
                 finally:
                     jobs.close()
         elif entry == 'advance':
-            monkeypatch.setattr(loop, '_load', lambda *a: {})
+            # restated (lead ruling, 0.5.1): the state loader stand-in also accepts the additive task binding.
+            monkeypatch.setattr(loop, '_load', lambda *a, **_: {})
             # LEAD NOTE 2026-12-06: bc07b0fe passes _advance_inner's Step to completion_defaults.stop_policy,
             # which reads step.action; the fake now returns a Step whose text is the send's answer.
-            monkeypatch.setattr(loop, '_advance_inner', lambda *a: loop.Step(loop.CONTINUE, send()))
+            # restated (lead ruling, 0.5.1): the step stand-in accepts the additive binding context.
+            monkeypatch.setattr(loop, '_advance_inner', lambda *a, **_: loop.Step(loop.CONTINUE, send()))
             def invoke():
                 return loop._advance(tmp_path, 'task', 'HEAD', tmp_path, None, None, '', False, '')
         elif entry == 'prepare':
@@ -79,7 +81,7 @@ def test_every_nested_entry_preserves_outer_origins(origin, entry, tmp_path, mon
             monkeypatch.setattr(loop.repo_tests, 'change', lambda *a: SimpleNamespace(repo=tmp_path))
             monkeypatch.setattr(loop.proposer, 'boundary', lambda *a: '')
             monkeypatch.setattr(loop, 'harness', lambda: SimpleNamespace(sources=()))
-            monkeypatch.setattr(loop, '_load', lambda *a: {})
+            monkeypatch.setattr(loop, '_load', lambda *a, **_: {})
             monkeypatch.setattr(loop, '_save', lambda *a: None)
             monkeypatch.setattr(loop, '_scouts', lambda *a: send())
             monkeypatch.setattr(loop, '_told', lambda *a: '')

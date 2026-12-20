@@ -27,6 +27,8 @@ def test_every_follow_up_call_validates_through_public_inputs(path, tmp_path):
         arguments = call["cheapest_check"]["arguments"]
         bound = inspect.signature(patch_review.review_patch).bind(**arguments)
         bound.apply_defaults()
+        # restated (lead ruling, 0.5.1): internal candidate_ids defaults to empty for this stated requirement.
+        bound.arguments["candidate_ids"] = ()
         accepted = patch_review._inputs(**{name: bound.arguments[name]
                                           for name in inspect.signature(patch_review._inputs).parameters})
         assert accepted[0][0].id == "R"

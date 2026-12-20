@@ -303,7 +303,8 @@ def test_every_disposition_preserves_the_whole_issuer_statement(value):
 
 def test_non_normative_binding_is_refused_before_repository_access(monkeypatch):
     req = pr.Requirement(id="R1", text="Addition returns the sum.", checks=[], provenance="model_hypothesis")
-    monkeypatch.setattr(pr, "_inputs", lambda *args: ([req], [], [], [], [], None))
+    # restated (lead ruling, 0.5.1): _inputs now receives candidate_ids; preserve the non-normative fixture.
+    monkeypatch.setattr(pr, "_inputs", lambda *args, **_: ([req], [], [], [], [], None))
     def must_not_read(*args):
         raise AssertionError("a non-normative binding reached the repository")
     monkeypatch.setattr(repo_tests, "checked_repo", must_not_read)

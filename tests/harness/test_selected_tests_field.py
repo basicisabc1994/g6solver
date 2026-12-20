@@ -152,16 +152,19 @@ def test_over_mcp_the_limit_s_example_is_not_listed_and_a_real_audit_line_is(tmp
     monkeypatch.setenv("G6_DISABLE_LLM", "1")
     monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
     _runs(monkeypatch)   # recorded runs: no test process, no operating-system boundary
+    # restated (lead ruling, 0.5.1): since 0.5.0 a parameter id holds only letters, digits, '_', '.' or '-', so a
+    # review can no longer be given the limit's spaced example; the nearest id it accepts carries the same words.
+    extra_id = "tests/test_a.py::test_x[selected-files-did-not-load]"
 
     async def flow():
         async with Client(build_server()) as client:
             job = data(await client.call_tool("g6_review_patch", {
-                "repo": str(tmp_path), "task": "t", "requirements": SUM, "tests": [EXTRA],
+                "repo": str(tmp_path), "task": "t", "requirements": SUM, "tests": [extra_id],
                 "search": {"propose": False}}))
             return await finished(client, job), await finished(client, job, detail="full")
 
     short, full = asyncio.run(flow())
-    extra = f"extra test {EXTRA} did not run to a pass: missing"
+    extra = f"extra test {extra_id} did not run to a pass: missing"
     loading = "test_calc.py: changed-code loading unknown; not counted"   # the recorded run gives no loading record
     report = listed(short["assessment"]["report"])
     assert shown(extra) not in report, report

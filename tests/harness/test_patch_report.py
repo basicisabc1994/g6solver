@@ -172,7 +172,13 @@ HOSTILE = "R `x` `` ``` <script>alert(1)</script> [link](https://example.invalid
 def test_text_the_repository_or_the_caller_wrote_is_shown_inert(repo, monkeypatch):
     (repo / "calc.py").write_text(GOOD)
     _runs(monkeypatch)
-    hostile_node = "test_gone.py::test_x[`]](https://example.invalid)<script>`]"
+    # restated (lead ruling, 0.5.1): since 0.5.0 the test-selection grammar refuses a node id that carries markup
+    # (749be311) before any run, so that route for hostile text is closed and checked as a refusal; the hostile
+    # requirement text below still has to be shown inert.
+    refused = review_patch(repo, task="t", requirements=[
+        {"id": "R2", "text": HOSTILE, "checks": ["test_gone.py::test_x[`]](https://example.invalid)<script>`]"]}])
+    assert refused["warning_card"]["code"] == "G6_E_INPUT_VALIDATION" and "assessment" not in refused
+    hostile_node = "test_gone.py::test_x"
     got = review_patch(repo, task="t", requirements=[
         {"id": "R1", "text": HOSTILE, "checks": [ADD]},
         {"id": "R2", "text": HOSTILE, "checks": [hostile_node]},
