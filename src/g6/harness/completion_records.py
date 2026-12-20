@@ -111,7 +111,7 @@ def _review(one: Any, where: str, shape: tuple[dict, dict] = REVIEW) -> None:
         _mapping(one["failed"], ListOf(str), f"{where}.failed")
 
 
-def check_state(state: Mapping) -> None:
+def check_state(state: Mapping, *, legacy: bool = False) -> None:
     """Raise :class:`RecordError` unless ``state`` is a run's state in its shape."""
     _fields(state, ({}, STATE), "state")
     if state.get("done"):
@@ -125,7 +125,13 @@ def check_state(state: Mapping) -> None:
         if state.get(name, 0) < 0:
             raise RecordError(f"state.{name}", "is negative")
     for n, one in enumerate(state.get("reviews", ())):
-        _review(one, f"state.reviews[{n}]")
+        shape = REVIEW
+        if legacy:
+            # 0.4.0 retained reviews did not carry patch. Keep the absence as
+            # unknown on reads; new saves still require the explicit field.
+            shape = ({key: kind for key, kind in REVIEW[0].items() if key != "patch"},
+                     {**REVIEW[1], "patch": str})
+        _review(one, f"state.reviews[{n}]", shape)
     if "critic" in state:
         _review(state["critic"], "state.critic", CRITIC)
     for key in ("rounds", "scout_rounds"):
@@ -168,7 +174,7 @@ def read_state(body: bytes | str) -> StateRecord:
         value = decode_record(body)
     except (ValueError, RecursionError, MemoryError):
         raise RecordError("state", "does not decode as JSON within G6's limits") from None
-    check_state(value)
+    check_state(value, legacy=True)
     return StateRecord(value)
 
 

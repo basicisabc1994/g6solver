@@ -101,7 +101,8 @@ def test_a_failure_saved_before_the_rule_is_a_note_and_never_sent_back(tmp_path,
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     session = tmp_path / "session"
     saved = {"n": 1, "verdict": "defect", "rule": "saved rule", "why": "saved reason", "file": "test_critic.py",
-             "results": {"test_critic.py": "failed"}, "failed": {"test_critic.py": [CASE]}}
+             "results": {"test_critic.py": "failed"}, "failed": {"test_critic.py": [CASE]}, "patch": "unknown"}
+    # restated (lead ruling, 0.5.1): new saves carry patch; separate 0.4.0 disk bytes test legacy reads.
     loop._save(session, {"reviews": [saved], "rounds": [{"tree": None, "failing": [f"critic:{CASE}"],
                                                          "text": "stale defect feedback"}]})
 
