@@ -41,7 +41,7 @@ __g6_requires__: tuple[str, ...] = ("grounding", "knowledge")  # the knowledge f
 __g6_mitigates__: tuple[str, ...] = ("missed_key_fact",)
 __g6_introduces__: tuple[str, ...] = ("prompt_injection",)
 __g6_outside__: tuple = ()
-__g6_extras__: dict[str, tuple[str, ...]] = {}
+__g6_extras__: dict[str, tuple[str, ...]] = {"langextract": ("langextract",)}
 
 __all__ = ["SENSITIVE_OPS", "CtxLangExtractBlock", "CtxLangExtractInput", "Example", "extraction", "grounding_backend"]
 

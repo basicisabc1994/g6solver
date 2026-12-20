@@ -97,7 +97,8 @@ Composed: `knowledge_converter` turns a PDF into text first; a found value's `st
 
 For the model backend, a `g6.core.llm` caller you give the block, or over MCP the model the person configured;
 nothing else. The regex backend runs your patterns
-in a child of G6's own Python. No key, no outside program, no extra, no network.
+in a child of G6's own Python. No key, outside program or network is needed. The optional grounding adapter uses
+`g6[langextract]`; regex extraction needs no extra.
 
 ## Examples
 
