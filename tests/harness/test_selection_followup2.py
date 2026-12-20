@@ -1,5 +1,6 @@
 """Model-free controls for candidate admission and collection comparisons."""
 from pathlib import Path
+from tests.harness.recorded_assessment import no_base_observations
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_collection_comparison_decides_whether_the_patch_caused_a_defect(monkeyp
     monkeypatch.setattr(evidence, "capture_sources", lambda *a: {})
     monkeypatch.setattr(review, "_check_shas", lambda *a: {node: "c" * 64})
     monkeypatch.setattr(review, "_execute", execute)
-    monkeypatch.setattr(review, "_at_base", lambda *a: [])
+    monkeypatch.setattr(review, "_at_base", no_base_observations)
     monkeypatch.setattr(review, "_run_again", lambda *a: {})
     monkeypatch.setattr(review, "_closing", lambda *a, **kw: ({node: False}, [], {}))
     monkeypatch.setattr(review, "_gate", lambda *a: {"receipts": [], "findings": []})

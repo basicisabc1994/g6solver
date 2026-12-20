@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic, executed-oracle records; no model, corpus or real probe run is used here."""
 from copy import deepcopy
+from tests.harness.recorded_assessment import no_base_observations
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -173,7 +174,7 @@ def review_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(repo_tests, "ignored_inputs", lambda _: repo_tests.Ignored((), {}, True))
     monkeypatch.setattr(repo_tests, "diff_text", lambda _: "")
     monkeypatch.setattr(repo_tests, "derive_tests", lambda *_, **__: ([], 0))
-    monkeypatch.setattr(pr, "_at_base", lambda *args: [])
+    monkeypatch.setattr(pr, "_at_base", no_base_observations)
     monkeypatch.setattr(pr, "_run_again", lambda *args: {})
     monkeypatch.setattr(pr, "_change_neighbourhood", lambda *args, **kwargs: __import__(
         "g6.harness.change_map", fromlist=["empty"]).empty())

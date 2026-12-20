@@ -1,4 +1,6 @@
 """Lead-adopted repair rules, using recorded runs and local bounded selector fixtures."""
+
+from tests.harness.recorded_assessment import no_base_observations
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -340,7 +342,7 @@ def assessment(monkeypatch, selected, raw, *, replay=None, spend_after=None, exp
     monkeypatch.setattr(evidence, "capture_sources", lambda *a: {})
     monkeypatch.setattr(review, "_check_shas", lambda *a: {NODE: "c" * 64})
     monkeypatch.setattr(review, "_execute", execute)
-    monkeypatch.setattr(review, "_at_base", lambda *a: [])
+    monkeypatch.setattr(review, "_at_base", no_base_observations)
     monkeypatch.setattr(review, "_run_again", lambda *a: {})
     monkeypatch.setattr(review, "_closing", lambda *a, **kw: ({NODE: False}, [], {}))
     monkeypatch.setattr(review, "_gate", lambda *a: {"receipts": [], "findings": []})

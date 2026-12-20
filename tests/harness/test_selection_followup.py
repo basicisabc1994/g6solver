@@ -1,5 +1,6 @@
 """Recorded and in-memory controls for the per-file selection integration."""
 from contextlib import contextmanager
+from tests.harness.recorded_assessment import no_base_observations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def recorded_assessment(monkeypatch, raw, select):
     monkeypatch.setattr(evidence, "capture_sources", lambda *a: {})
     monkeypatch.setattr(review, "_check_shas", lambda *a: {})
     monkeypatch.setattr(review, "_execute", lambda *a, **kw: raw)
-    monkeypatch.setattr(review, "_at_base", lambda *a: [])
+    monkeypatch.setattr(review, "_at_base", no_base_observations)
     monkeypatch.setattr(review, "_run_again", lambda *a: {})
     monkeypatch.setattr(review, "_closing", lambda *a, **kw: ({}, [], {}))
     monkeypatch.setattr(review, "_gate", lambda *a: {"receipts": [], "findings": []})
