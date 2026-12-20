@@ -2410,16 +2410,6 @@ if target:
                 return spec
             return None
     sys.meta_path.insert(0, _Finder())
-try:
-    from importlib import metadata
-    try:
-        plugins = metadata.entry_points(group="pytest11")
-    except TypeError:  # Python 3.8 and 3.9: a dict of groups
-        plugins = metadata.entry_points().get("pytest11", ())
-    if any(plugin.name == "xdist" for plugin in plugins):
-        args += ["-n0", "--dist=no"]
-except Exception:  # no importlib.metadata (Python 3.7): the repository's options stand as they are
-    pass
 class _Counted:
     # Compatibility only: attribution uses the pre-import captures below, never
     # a class or instance attribute that a repository plugin can replace.
@@ -2970,6 +2960,20 @@ class _Loaded:
             pass
 _counted = _Counted()
 sys.path[:0] = [p for p in entries if p]
+# Read the plugin entry points on the search path pytest itself loads them from (the repository's entries included);
+# only distribution metadata is read here, no plugin is imported.
+try:
+    from importlib import metadata
+    try:
+        plugins = metadata.entry_points(group="pytest11")
+    except TypeError:  # Python 3.8 and 3.9: a dict of groups
+        plugins = metadata.entry_points().get("pytest11", ())
+    if any(plugin.name == "xdist" for plugin in plugins):
+        # Before the "--" that ends the options (the test ids follow it), still after the repository's own options.
+        end = args.index("--") if "--" in args else len(args)
+        args[end:end] = ["-n0", "--dist=no"]
+except Exception:  # no importlib.metadata (Python 3.7): the repository's options stand as they are
+    pass
 sys.exit(pytest.main(args, plugins=[_counted, _Capture(), _Loaded()]))
 '''.replace("NETWORK_OFF", repr(SAID["network_off"])).replace("_G6_CAPTURE_NONCE", repr(_IMPORT_NONCE))
 _BOOT = confine.CHILD_PRELUDE + _BOOT
