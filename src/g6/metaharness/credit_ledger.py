@@ -8,6 +8,7 @@ This has the same trusted-host boundary as confirmation and activation anchors.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,8 @@ def _open(workspace: Path) -> ChainLedger:
         chain = ChainLedger(ledger, expect_head=head, validate=_rules)
         entries = chain.entries()
     except (RecursionError, MemoryError):
-        raise ValueError("credit history is unavailable") from None
+        # A record past the decoder limits is malformed JSON to every caller, never a bare refusal of its own.
+        raise json.JSONDecodeError("credit history is unavailable", "", 0) from None
     if not entries:
         raise ValueError("credit history is empty")
     return chain
@@ -61,7 +63,8 @@ def _checkpoint(workspace: Path, chain: ChainLedger) -> None:
     try:
         head = chain.head()
     except (RecursionError, MemoryError):
-        raise ValueError("credit history is unavailable") from None
+        # A record past the decoder limits is malformed JSON to every caller, never a bare refusal of its own.
+        raise json.JSONDecodeError("credit history is unavailable", "", 0) from None
     _write_state(paths(workspace)[1], head)
 
 
