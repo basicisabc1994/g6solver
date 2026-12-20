@@ -12,13 +12,13 @@ exist (later phases).
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.completion_certificate import LEAN_VERSION, SCHEMA, generator, trusted
 from g6.completion_certificate.canonical import canonical_json as _canonical
 from g6.completion_certificate.canonical import strict_utf8
@@ -186,7 +186,7 @@ def _load(raw: bytes) -> dict[str, Any]:
         raise _Refused(MALFORMED, f"certificate.json contains {name}")
 
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+        value = _decode_json(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
         strict_utf8(value)
         canonical = _canonical(value)
     except (UnicodeError, ValueError, RecursionError) as exc:

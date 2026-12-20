@@ -45,8 +45,12 @@ def _open(workspace: Path) -> ChainLedger:
     head = json_value(checkpoint.read_text(encoding="utf-8"))
     if not isinstance(head, str) or len(head) != 64 or not ledger.is_file():
         raise ValueError("credit history is unavailable")
-    chain = ChainLedger(ledger, expect_head=head, validate=_rules)
-    if not chain.entries():
+    try:
+        chain = ChainLedger(ledger, expect_head=head, validate=_rules)
+        entries = chain.entries()
+    except (RecursionError, MemoryError):
+        raise ValueError("credit history is unavailable") from None
+    if not entries:
         raise ValueError("credit history is empty")
     return chain
 
@@ -54,7 +58,11 @@ def _open(workspace: Path) -> ChainLedger:
 def _checkpoint(workspace: Path, chain: ChainLedger) -> None:
     from g6.metaharness.api import _write_state
 
-    _write_state(paths(workspace)[1], chain.head())
+    try:
+        head = chain.head()
+    except (RecursionError, MemoryError):
+        raise ValueError("credit history is unavailable") from None
+    _write_state(paths(workspace)[1], head)
 
 
 def initialize(workspace: Path) -> None:

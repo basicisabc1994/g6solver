@@ -11,6 +11,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.completion_certificate import generator
 from g6.completion_certificate.canonical import canonical_json, strict_utf8
 from g6.core.errors import ISOLATION_UNAVAILABLE
@@ -201,7 +202,7 @@ def runner_detail(refusal: Refusal) -> str:
                                           getattr(refusal, "non_path_reason", None))
         # The runner has already escaped each character without splitting units.
         # Decode once before adding context, so the final pass escapes only once.
-        message = json.loads('"' + message + '"')
+        message = _decode_json('"' + message + '"')
         return prefix + _escape_isolation_reason(message, DETAIL_CAP - len(prefix))
     return format_detail("runner", "boundary", refusal.reason)
 
@@ -217,7 +218,7 @@ def inspector_detail(detail: str) -> str:
     # no double escaping. Lean's clean-boundary messages contain plain labels.
     if stage in {"compiler", "clean boundary"}:
         try:
-            identifier, message = (json.loads('"' + value + '"') for value in (identifier, message))
+            identifier, message = (_decode_json('"' + value + '"') for value in (identifier, message))
         except ValueError:
             pass
     return format_detail(stage, identifier, message)
@@ -407,7 +408,7 @@ def clean_source(spec: dict[str, Any]) -> str:
 def stages(program: str, text: str, data: str, execute: Execute) -> tuple[int, str]:
     # Compile the submitted module first. The fixed prelude and inspector are
     # written AFTER that process exits; no certificate command can rewrite them.
-    payload = json.loads(data)
+    payload = _decode_json(data)
     clean = payload.pop("clean_source")
     # Compiler-only structural source is not a command-line argument to the
     # inspector, and does not reduce the pre-existing request budget.
@@ -458,7 +459,7 @@ def inspect_environment(program: str, text: str, spec: dict[str, Any], *, execut
             if len({k for k, _ in items}) != len(items):
                 raise ValueError("duplicate inspector field")
             return dict(items)
-        reply = json.loads(output, object_pairs_hook=pairs)
+        reply = _decode_json(output, object_pairs_hook=pairs)
         strict_utf8(reply)
         if (code != 0 or not isinstance(reply, dict)
                 or set(reply) != {"schema", "version", "reason_code", "detail", "axioms", "native_types"}

@@ -22,12 +22,12 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import json
 import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core.ledger import canonical, digest
 
 PRECODING_LINE = "G6_PRECODING"
@@ -158,7 +158,7 @@ def item(raw: dict, *, source: str, task: str = "", tree=None) -> Item:
     parsed = predicate_digest(predicate) if predicate else None
     module, symbol = str(raw.get("module") or "")[:200], str(raw.get("symbol") or "")[:200]
     try:
-        literals = tuple(json.loads(canonical(list(raw.get("literals") or [])[:8])))
+        literals = tuple(_decode_json(canonical(list(raw.get("literals") or [])[:8])))
     except (TypeError, ValueError, RecursionError):
         literals = ()
     quotes = tuple(q for q in (str(q)[:300] for q in list(raw.get("quotes") or [])[:3]) if q and q in task)

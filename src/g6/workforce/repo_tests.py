@@ -3588,7 +3588,7 @@ def _failure_records(counted: Path) -> dict[str, list[dict[str, str]]]:
     """The bootstrap's typed failure records (``_Counted.record``), by node id; {} when its file is missing, cannot be
     read or does not hold them in their declared type."""
     try:
-        raw = json.loads(counted.read_text(encoding="utf-8"), object_pairs_hook=_report_object)
+        raw = _decode_json(counted.read_text(encoding="utf-8"), object_pairs_hook=_report_object)
     except (OSError, ValueError, RecursionError, MemoryError):
         return {}
     records = raw.get("failure_records") if type(raw) is dict else None

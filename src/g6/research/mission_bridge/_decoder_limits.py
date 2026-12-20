@@ -84,14 +84,18 @@ def _integer(digits: str) -> int:
 def decode(text: str | bytes | bytearray, *, partial: bool = False, start: int = 0, **options: Any) -> Any:
     """``json.loads(text)``; a record past the decoder's limits raises :class:`UndecodableRecord`, and a malformed one
     ``json.JSONDecodeError`` as before. Only failures inside the decoder are caught here, never a later
-    ``ValueError``. Decoder hooks retain their site's policy. With ``partial``, return ``(value, end)`` from the
-    object beginning at ``start``, preserving the caller's existing raw-decoder semantics."""
+    ``ValueError``. Decoder hooks retain their site's policy. A site's own ``parse_int`` replaces the default integer
+    conversion (which refuses an integer longer than the interpreter converts); such a hook takes that policy over.
+    With ``partial``, return ``(value, end)`` from the object beginning at ``start``, preserving the caller's existing
+    raw-decoder semantics."""
     try:
-        options = {name: _hook(value) if name in {"parse_float", "parse_constant", "object_hook", "object_pairs_hook"}
+        options = {name: _hook(value) if name in {"parse_int", "parse_float", "parse_constant", "object_hook",
+                                                  "object_pairs_hook"}
                    and callable(value) else value for name, value in options.items()}
+        options.setdefault("parse_int", _integer)
         if partial:
-            return json.JSONDecoder(parse_int=_integer, **options).raw_decode(text, start)
-        return json.loads(text, parse_int=_integer, **options)
+            return json.JSONDecoder(**options).raw_decode(text, start)
+        return json.loads(text, **options)
     except json.JSONDecodeError:
         raise
     except _HookRefusal as exc:

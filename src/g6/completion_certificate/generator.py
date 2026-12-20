@@ -9,12 +9,12 @@ submitted regions and compares bytes.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import secrets
 from pathlib import Path
 from typing import Any
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.completion_certificate.canonical import canonical_json, strict_utf8
 from g6.completion_certificate.spec_lean import expression, fragments, world_predicates
 from g6.completion_certificate import spec_lean
@@ -58,7 +58,7 @@ def _spec(spec: Any) -> None:
     try:
         # Round-trip first: arbitrary caller objects/cycles must not reach the
         # iterative UTF-8 validator. Both sides use this one serialization.
-        strict_utf8(json.loads(canonical_json(spec)))
+        strict_utf8(_decode_json(canonical_json(spec)))
     except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError(f"G6_E_CERTIFICATE_MALFORMED: generation spec is not canonical UTF-8 JSON: {exc}") from None
     _check(isinstance(spec, dict), "spec must be an object")

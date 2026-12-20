@@ -18,7 +18,6 @@ nothing, and nothing in it counts as a proof until ``check_proof`` or ``prove`` 
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 from collections.abc import Callable
@@ -26,6 +25,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core.llm import CONFIGURE_MODEL, LLMCaller
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.reliability_envelope import WarningCard
@@ -247,7 +247,7 @@ def _prove(statement: Any, *, check: Check, llm: LLMCaller | None = None, budget
 
             # Isolation reasons already carry JSON-escaped characters. Decode
             # before applying this smaller cap, then emit only whole escapes.
-            reason = _escape_isolation_reason(json.loads('"' + result.reason + '"'), 300)
+            reason = _escape_isolation_reason(_decode_json('"' + result.reason + '"'), 300)
         else:
             reason = _cap_reason(result.reason, 300)
         tried.append({"origin": origin, "proof": proof, "code": result.code, "lean_ran": ran,

@@ -47,6 +47,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core.ai_block import AIBlock
 from g6.core.block_contract import BlockContract
 from g6.core.maturity import component_maturity
@@ -149,7 +150,7 @@ def _validate_echa_records(text: str) -> None:
         if not line.strip():
             continue
         try:
-            entry = json.loads(line)
+            entry = _decode_json(line)
             if not isinstance(entry, dict) or not isinstance(entry.get("body"), dict):
                 raise ValueError("a ledger entry and its body must be objects")
             if entry.get("kind") == "standard":
@@ -706,9 +707,12 @@ def _echa_example(d: ResearchInput) -> dict[str, Any]:
     claims = example.build(ledger)
     said = [{"claim_id": claim_id, "expected": label, **evaluate_claim(ledger, claim_id)}
             for label, claim_id in claims.items()]
-    return _answer("echa_example", d, synthetic=True, claims=said,
-                   ledger_ok=trace_claim(ledger, claims["supported"])["ledger_ok"], head=ledger.head(),
-                   ledger_jsonl=_jsonl(ledger.entries()))
+    try:
+        return _answer("echa_example", d, synthetic=True, claims=said,
+                       ledger_ok=trace_claim(ledger, claims["supported"])["ledger_ok"], head=ledger.head(),
+                       ledger_jsonl=_jsonl(ledger.entries()))
+    except (RecursionError, MemoryError):
+        raise _Refused(LEDGER_BROKEN, "a JSON record exceeds decoder limits") from None
 
 
 def _echa_open(d: ResearchInput, path: Path) -> Any:
@@ -741,12 +745,19 @@ def _echa_claims(d: ResearchInput) -> dict[str, Any]:
     with _ledger_file(d.ledger_jsonl) as path:
         _validate_echa_records(d.ledger_jsonl)
         ledger = _echa_open(d, path)
-        ids = d.claim_ids or [e["id"] for e in ledger.entries() if e["kind"] == "claim"]
+        try:
+            ids = d.claim_ids or [e["id"] for e in ledger.entries() if e["kind"] == "claim"]
+        except (RecursionError, MemoryError):
+            raise _Refused(LEDGER_BROKEN, "a JSON record exceeds decoder limits") from None
         try:
             said = [{"claim_id": claim_id, **evaluate_claim(ledger, claim_id)} for claim_id in ids]
         except (KeyError, ValueError, TypeError) as exc:
             raise _Refused(INPUT_INVALID, f"a claim could not be evaluated: {exc}") from None
-    return _answer("echa_evaluate_claims", d, claims=said, head=ledger.head())
+    try:
+        head = ledger.head()
+    except (RecursionError, MemoryError):
+        raise _Refused(LEDGER_BROKEN, "a JSON record exceeds decoder limits") from None
+    return _answer("echa_evaluate_claims", d, claims=said, head=head)
 
 
 def _echa_view(d: ResearchInput) -> dict[str, Any]:
@@ -768,7 +779,7 @@ def _echa_view(d: ResearchInput) -> dict[str, Any]:
         try:
             with _scratch_io():
                 ledger = ChainLedger(path, expect_head=d.expect_head)
-        except LedgerError as exc:
+        except (LedgerError, RecursionError, MemoryError) as exc:
             raise _Refused(LEDGER_BROKEN, f"the issuer's ledger does not open: {exc}", problems=[str(exc)]) from None
         return _answer("echa_certificate_view", d, view=view(ledger), ledger_given=True)
 

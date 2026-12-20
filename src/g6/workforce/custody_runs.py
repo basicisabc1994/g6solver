@@ -20,6 +20,7 @@ environment, as a control and the run it backs must.
 from __future__ import annotations
 
 import hashlib
+import json
 import platform
 import sys
 import uuid
@@ -43,7 +44,10 @@ def held(receipt_id: str, artifact_sha256: str) -> tuple[dict, int] | None:
     schema = body.get("schema")
     if schema not in (RUN_SCHEMA, CHECKER_SCHEMA, receipt_store.SCHEMA) or body.get("source_after") != artifact_sha256:
         return None
-    entry = ChainLedger(receipt_store.store_path()).entry(receipt_store.KIND, receipt_id)
+    try:
+        entry = ChainLedger(receipt_store.store_path()).entry(receipt_store.KIND, receipt_id)
+    except (RecursionError, MemoryError):
+        raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
     if entry["body_sha256"] != digest(body) or type(entry["seq"]) is not int:
         return None
     if schema == receipt_store.SCHEMA:

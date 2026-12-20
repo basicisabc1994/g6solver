@@ -104,6 +104,20 @@ def round_summaries(round: str, reader: Callable[[str], Sequence[Mapping]] | Non
 
 # --- durable state: rounds, attempts and records, under G6's own state folder -------------------------------------
 
+def _ledger_entries(ledger: ChainLedger) -> list[dict]:
+    try:
+        return ledger.entries()
+    except (RecursionError, MemoryError):
+        raise LedgerCorrupt("a JSON record exceeds decoder limits") from None
+
+
+def _ledger_append(ledger: ChainLedger, kind: str, ident: str, body: dict) -> str:
+    try:
+        return ledger.append(kind, ident, body)
+    except (RecursionError, MemoryError):
+        raise LedgerCorrupt("a JSON record exceeds decoder limits") from None
+
+
 class _StateLedger(ChainLedger):
     """Keep each completed append's head before returning, including before any typed event write."""
 
@@ -127,7 +141,7 @@ class _State:
         if not _fs_probe.exists(self.path) and not _fs_probe.exists(self.head):
             return []
         with self.writing() as ledger:
-            return _bodies(ledger.entries())
+            return _bodies(_ledger_entries(ledger))
 
     def _ledger(self) -> ChainLedger:
         if _fs_probe.exists(self.head):
@@ -141,7 +155,10 @@ class _State:
             expected = ""
         if _fs_probe.exists(self.path):
             plain_file(self.path)
-        return _StateLedger(self.path, expect_head=expected)
+        try:
+            return _StateLedger(self.path, expect_head=expected)
+        except (RecursionError, MemoryError):
+            raise LedgerCorrupt("a JSON record exceeds decoder limits") from None
 
     @contextmanager
     def writing(self):
@@ -153,7 +170,7 @@ class _State:
 
     def add(self, kind: str, body: Mapping) -> None:
         with self.writing() as ledger:
-            ledger.append(kind, str(len(ledger.entries()) + 1), dict(body))
+            _ledger_append(ledger, kind, str(len(_ledger_entries(ledger)) + 1), dict(body))
 
 
 def _bodies(entries) -> list[dict]:
@@ -327,7 +344,7 @@ def _pin(frame, rows: list[dict]) -> None:
     record says ``partial``: a person moves the head back in the client's dialog."""
     _, snapshot, breach = frame.protection()
     with _State().writing() as ledger:
-        rows = _bodies(ledger.entries())
+        rows = _bodies(_ledger_entries(ledger))
         if _of(rows, "stop"):
             return
         stop = dict(reason="protected_breach", at=_now())
@@ -343,7 +360,7 @@ def _pin(frame, rows: list[dict]) -> None:
                 restored_sha256=pinned["profile_digest"]))
             stop.update(pinned_generation=pinned["version"], pinned_profile=pinned["profile_digest"], event=_event(event))
         finally:   # improvement stops even where the head cannot be read
-            ledger.append("stop", str(len(ledger.entries()) + 1), stop)
+            _ledger_append(ledger, "stop", str(len(_ledger_entries(ledger)) + 1), stop)
 
 
 def _held(frame, rows: list[dict], *, pin: bool = True) -> tuple[str, str] | None:
@@ -506,7 +523,7 @@ def propose(round: str, profile_delta: Mapping, origin: str, *, frame=None, harn
         base = harness._head()[1]
     state, now = _State(), _now()
     with state.writing() as ledger:   # the count and its new row under one lock; no work runs inside it
-        rows = _bodies(ledger.entries())
+        rows = _bodies(_ledger_entries(ledger))
         rounds = [row["round_id"] for row in _of(rows, "round")]
         if round not in rounds and len(rounds) >= ROUND_BOUND:
             return Outcome("stopped", "budget")
@@ -515,9 +532,9 @@ def propose(round: str, profile_delta: Mapping, origin: str, *, frame=None, harn
                 or sum(now - row["at"] < DAY for row in attempts) >= MAX_PROPOSALS):
             return Outcome("rate_limited", "budget")
         if round not in rounds:
-            ledger.append("round", str(len(rows) + 1), dict(round_id=round, at=now, index=len(rounds) + 1))
-        attempt = str(len(ledger.entries()) + 1)
-        ledger.append("attempt", attempt, dict(round_id=round, at=now, origin=origin, delta=delta_sha256))
+            _ledger_append(ledger, "round", str(len(rows) + 1), dict(round_id=round, at=now, index=len(rounds) + 1))
+        attempt = str(len(_ledger_entries(ledger)) + 1)
+        _ledger_append(ledger, "attempt", attempt, dict(round_id=round, at=now, origin=origin, delta=delta_sha256))
     paths = _paths(profile_delta)
     denied = sorted(str(key) for key in profile_delta if key not in (*ALLOWED_FIELDS, "files"))
     hits = len(denied)
@@ -853,7 +870,7 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     # Release the harness lock before taking the state lock, as activate does.
     # The receipt-use check and both writes must share this one critical section.
     with state.writing() as ledger:
-        rows = _bodies(ledger.entries())
+        rows = _bodies(_ledger_entries(ledger))
         if stop.engaged() is not None:
             return Outcome("stopped", "none")
         if _of(rows, "stop") or frame.protection()[0]:
@@ -899,7 +916,7 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
             if "record_unreadable" in event.missing:
                 detail["code"] = CODE
             return Outcome("blocked", "unknown", event, detail)
-        ledger.append("approval", str(len(ledger.entries()) + 1), dict(
+        _ledger_append(ledger, "approval", str(len(_ledger_entries(ledger)) + 1), dict(
             round_id=row["round_id"], decision=decision_digest, consent=consent_id,
             result=result, event=_event(event), at=_now()))
     return Outcome({"approved": "approved", "missing": "waiting_person"}.get(result, "invalid"),
@@ -908,7 +925,7 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
 
 def _activation_event(frame, ledger, activation: Mapping) -> WriteResult:
     """Finish an activation's event under its count lock, using its original attribution on retries."""
-    rows = _bodies(ledger.entries())
+    rows = _bodies(_ledger_entries(ledger))
     recorded = [row for row in _of(rows, "activated", decision=activation["decision"]) if row["event"]]
     if recorded:
         return WriteResult("duplicate", recorded[-1]["event"])
@@ -929,7 +946,8 @@ def _activation_event(frame, ledger, activation: Mapping) -> WriteResult:
         generation=activation["generation"], previous_generation=activation["previous"], provisional=True,
         rollback_sha256=activation["rollback"]))
     if _event(event):
-        ledger.append("activated", str(len(ledger.entries()) + 1), dict(decision=activation["decision"], event=_event(event)))
+        _ledger_append(ledger, "activated", str(len(_ledger_entries(ledger)) + 1), dict(
+            decision=activation["decision"], event=_event(event)))
     return event
 
 
@@ -945,7 +963,7 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     state = _State()
     if _of(rows, "activation", decision=decision_digest):
         with state.writing() as ledger:
-            existing = _of(_bodies(ledger.entries()), "activation", decision=decision_digest)
+            existing = _of(_bodies(_ledger_entries(ledger)), "activation", decision=decision_digest)
             if existing:
                 event = _activation_event(frame, ledger, existing[-1])
                 return Outcome("recorded" if _event(event) else "blocked", "none" if _event(event) else "unknown",
@@ -975,7 +993,7 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         return Outcome("waiting_person", "no_approval")
     previous = _resolved(versions, ours[-2])   # the approved version the head stood for before this activation
     with state.writing() as ledger:
-        rows = _bodies(ledger.entries())
+        rows = _bodies(_ledger_entries(ledger))
         activations = _of(rows, "activation")
         existing = _of(rows, "activation", decision=decision_digest)
         if existing:
@@ -986,7 +1004,7 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
             return Outcome("stopped", "protected" if _of(rows, "stop") else "budget")
         if (sum(row["round_id"] == round for row in activations) >= MAX_ACTIVATIONS
                 or sum(now - row["at"] < DAY for row in activations) >= MAX_ACTIVATIONS):
-            ledger.append("unauthorized", str(len(ledger.entries()) + 1), dict(
+            _ledger_append(ledger, "unauthorized", str(len(_ledger_entries(ledger)) + 1), dict(
                 round_id=round, decision=decision_digest, generation=head["version"], at=now))
             return Outcome("rate_limited", "budget")
         boundary = frame.boundary
@@ -995,7 +1013,7 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
             generation=head["version"], previous=previous["version"], rollback=previous["profile_digest"],
             boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
                           session_id=boundary.session_id, phase=boundary.phase, invocation_id=boundary.invocation_id))
-        ledger.append("activation", str(len(ledger.entries()) + 1), activation)
+        _ledger_append(ledger, "activation", str(len(_ledger_entries(ledger)) + 1), activation)
         event = _activation_event(frame, ledger, activation)
     return Outcome("recorded" if _event(event) else "blocked", "none" if _event(event) else "unknown", event,
                    {"generation": head["version"], "previous": previous["version"]})
@@ -1028,13 +1046,13 @@ def _restored(frame, state, activation: Mapping, harness, *, reason: str, trigge
     if not accepts("H", trigger):
         return WriteResult("missing", missing=("field_type",))
     with state.writing() as ledger:
-        recorded = [row for row in _of(_bodies(ledger.entries()), "rollback", decision=activation["decision"])
+        recorded = [row for row in _of(_bodies(_ledger_entries(ledger)), "rollback", decision=activation["decision"])
                     if row["event"]]
         if recorded:
             return WriteResult("duplicate", recorded[-1]["event"])
         event = _write(frame, "candidate_rollback", data)
         if _event(event):
-            ledger.append("rollback", str(len(ledger.entries()) + 1), dict(
+            _ledger_append(ledger, "rollback", str(len(_ledger_entries(ledger)) + 1), dict(
                 decision=activation["decision"], reason=reason, to_generation=now["version"],
                 status=data["status"], event=_event(event), at=_now()))
     return event

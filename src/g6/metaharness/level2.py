@@ -11,6 +11,7 @@ so a run can be replayed.
 """
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -55,8 +56,11 @@ def credit(mh: Any) -> dict[str, dict[str, int]]:
     for row in proposals:
         entry = out.setdefault(row.get("strategy", "?"), {"proposed": 0, "approved": 0})
         entry["proposed"] += 1
-        content = mh.ledger.get("candidate", row["_id"]) if mh.ledger.has("candidate", row["_id"]) else {}
-        summary = mh.ledger.get("proposal", row["_id"])
+        try:
+            content = mh.ledger.get("candidate", row["_id"]) if mh.ledger.has("candidate", row["_id"]) else {}
+            summary = mh.ledger.get("proposal", row["_id"])
+        except (RecursionError, MemoryError):
+            raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
         bound = summaries.get(row["_id"]) == credit_ledger.proposal_record(summary, content)
         entry["approved"] += bound and row["_id"] in activated_digests
     return out

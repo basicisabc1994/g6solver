@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from g6.core.decoder_limits import json_value as _decode_json
+
 MAX_QUESTIONS = 3
 MAX_SECONDS = 10.0
 MAX_ANSWER_BYTES = 16 * 1024
@@ -148,7 +150,7 @@ def _decode_evidence(data: bytes):
         elif char in "]}":
             depth -= 1
     try:
-        return json.loads(text)
+        return _decode_json(text)
     except (RecursionError, MemoryError) as exc:
         raise EvidenceCap(_RECOVERY_REFUSED) from exc
 
@@ -686,7 +688,7 @@ def _atomic_slot_file(path: Path, data: bytes) -> None:
             if (live := _LIVE_STATES.get(ledger)) is not None:
                 # The replace published these bytes even if its verification
                 # read is transiently unavailable. Mirror only actual writes.
-                live["state"] = json.loads(data)
+                live["state"] = _decode_json(data)
         if _evidence_bytes(path) != data:
             raise OSError("incomplete question ledger publication")
     finally:

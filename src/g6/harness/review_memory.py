@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from types import MappingProxyType
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.core.ledger import LedgerError, digest
 from g6.core.storage import state_path
@@ -104,7 +105,7 @@ def _read_json(path: Path, schema: str, limit: int = MAX_POLICY_BYTES):
     try:
         with path.open('rb') as stream:
             raw = stream.read(limit + 1)
-        value = json.loads(raw.decode('utf-8')) if len(raw) <= limit else None
+        value = _decode_json(raw.decode('utf-8')) if len(raw) <= limit else None
     except LETS_THROUGH:
         raise
     except (OSError, ValueError, RecursionError, MemoryError):

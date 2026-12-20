@@ -31,6 +31,9 @@ HANDLERS = {
     ("src/g6/_agentic/decode.py", "_decode"): "agentic",
     ("src/g6/_agentic/decode.py", "loads"): "agentic",
     ("src/g6/self_training/persistence.py", "ScorecardStore._logged"): "unknown",
+    # 0.5.1: setup's settings reader keeps a nesting refusal's exact depth (tests/core/test_wire_improve_fu3_repair1.py
+    # and _repair2 reach it with real nesting); every other refusal goes to its callers unchanged, as invalid JSON.
+    ("src/g6/cli/setup.py", "_json_loads"): "nesting",
 }
 
 
@@ -166,6 +169,10 @@ def test_each_handler_handles_refusals_from_every_copy(sender, site):
         assert str(caught.value) == str(error)
     elif policy == "unknown":
         assert handle(error) is None
+    elif policy == "nesting":
+        with pytest.raises(ValueError) as caught:
+            handle(error)
+        assert caught.value is error
     else:
         reply = handle(error)
         assert reply["completion_state"] == "blocked-escalated"

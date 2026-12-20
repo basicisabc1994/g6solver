@@ -14,6 +14,7 @@ import json
 import os
 from typing import Any
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core import cloud_consent as cloud, consent_callers, llm
 from g6.core.consent_declarations import contract, model_sources
 from g6.core.model_calls import counting
@@ -121,7 +122,7 @@ def model_json(payload: dict[str, Any], system: str, *, enabled: bool = True,
     try:
         if not isinstance(text, str) or len(text) > MAX_REPLY_BYTES or len(text.encode("utf-8")) > MAX_REPLY_BYTES:
             raise ValueError("reply size")
-        value = json.loads(text)
+        value = _decode_json(text)
         if not isinstance(value, dict):
             raise ValueError("reply shape")
     except (ValueError, TypeError, RecursionError, MemoryError, UnicodeError):

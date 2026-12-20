@@ -130,7 +130,10 @@ def _ran_before(ledger: ChainLedger, fingerprint: str) -> list[str]:
     runs: set[str] = set()
     attempts: set[str] = set()
     ran: list[str] = []
-    entries = ledger.entries()
+    try:
+        entries = ledger.entries()
+    except (RecursionError, MemoryError):
+        raise LedgerError("a JSON record exceeds decoder limits") from None
     unstarted = {e["id"] for e in entries if e.get("kind") == "refusal"
                  and e.get("body", {}).get("started") is False
                  and e["body"].get("code") == ISOLATION_UNAVAILABLE}

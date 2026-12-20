@@ -18,6 +18,10 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from g6.core.decoder_limits import decode as _decode
+from g6.core.decoder_limits import is_undecodable_record
+from g6.core.decoder_limits import json_value as _decode_json
+
 QUESTION = """G6 found no operating-system boundary on this computer to keep the code it runs for you (a patch, a
 generated script, your repository's tests) away from your files:
   {why}
@@ -367,7 +371,6 @@ class _JsonNestingError(RecursionError):
 
 
 def _json_loads(data):
-    import json
     import re
 
     def invalid(token):
@@ -375,9 +378,12 @@ def _json_loads(data):
 
     text = data.decode("utf-8-sig") if isinstance(data, (bytes, bytearray)) else data
     try:
-        value = json.loads(text, parse_int=_JsonNumber, parse_float=_JsonNumber,
-                           parse_constant=invalid, object_pairs_hook=_JsonObject)
-    except RecursionError:
+        value = _decode(text, parse_int=_JsonNumber, parse_float=_JsonNumber,
+                        parse_constant=invalid, object_pairs_hook=_JsonObject)
+    except ValueError as refused:
+        # The shared decoder refuses a record past its limits; one nested past the parser's keeps its exact depth.
+        if not (is_undecodable_record(refused) and isinstance(refused.__context__, RecursionError)):
+            raise
         depth = maximum = 0
         for match in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}\[\]]', text):
             token = match.group()
@@ -537,7 +543,6 @@ def _json_member_spans(data):
     Byte offsets keep UTF-8, BOMs, CRLFs, escapes and whitespace untouched. The
     standard parser validates the input before callers reach this scanner.
     """
-    import json
     import re
 
     start = 3 if data.startswith(b"\xef\xbb\xbf") else 0
@@ -550,7 +555,7 @@ def _json_member_spans(data):
         key = next(tokens)
         if key.group() == b"}":
             return members, key.start()
-        name = json.loads(key.group())
+        name = _decode_json(key.group())
         next(tokens)  # colon, already validated
         value = next(tokens)
         end = value.end()

@@ -7,7 +7,6 @@ Late synchronous returns are discarded; this module cannot interrupt arbitrary P
 """
 from __future__ import annotations
 
-import json
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -15,6 +14,7 @@ from datetime import datetime, timezone
 
 from pydantic import JsonValue, TypeAdapter
 
+from g6.core.decoder_limits import json_value as _decode_json
 from g6.core.ledger import canonical, digest
 from g6.core.consent_callers import guard
 from g6.core.cloud_consent import telling_refusals
@@ -179,7 +179,7 @@ def _llm(p, inputs, *, caller, config, timeout_s):
         attempts = sends()
         if attempts != 1:
             raise LoweringRefused("caller must report its send through the call counter")
-        output = reply if reply in VERDICTS else json.loads(reply)
+        output = reply if reply in VERDICTS else _decode_json(reply)
         result = KernelResult(output=output, terminal=result.terminal, cost=result.cost,
                               trace={"model_id": config.model_id, "reply": reply, "config": config.content_id})
     except (LoweringRefused, ExecutionRefused):
