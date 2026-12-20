@@ -53,6 +53,13 @@ CALLER_KINDS = {
     'g6.grounding.judges.nli.LocalNLICaller': 'process',
     'g6.metaharness.lora.AdapterCaller': 'process',
     'g6.core.executor_contracts.ModelProvider': 'protocol',
+    # A model-free review workflow's declared model: never asked, it answers nothing.
+    'g6.harness.improvement._Silent': 'no-send',
+    # A profile prompt in front of the review's instructions; it sends only through its guarded inner caller.
+    'g6.harness.improvement._Prompted': 'wrapper:_inner',
+    # Advisory extraction's reader: it sends nothing itself; each read goes through the shared semantic
+    # reader, which admits its own send.
+    'g6.grounding.model_reading._Caller': 'no-send',
 }
 
 

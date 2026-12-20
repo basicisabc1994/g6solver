@@ -257,6 +257,7 @@ MODELS = {name: MODEL_INPUTS for name in (
     'g6.harness.completion_loop.ToolSession', 'g6.self_maintenance.usage.WatchedClaude',
     'g6.self_maintenance.usage._Watched', 'g6.self_maintenance.usage.WatchedCodex',
     'g6.grounding.judges.nli.LocalNLICaller', 'g6.metaharness.lora.AdapterCaller',
+    'g6.harness.improvement._Silent', 'g6.harness.improvement._Prompted', 'g6.grounding.model_reading._Caller',
 )}
 
 
