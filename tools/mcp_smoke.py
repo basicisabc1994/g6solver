@@ -33,10 +33,11 @@ from pathlib import Path
 from typing import Any
 
 EXPECTED_OPS: dict[str, list[str]] = {
-    "algorithm_design": ["primitives", "ontology", "search", "estimate", "fuse", "list_kernels", "run_kernel"],
+    "algorithm_design": ["primitives", "ontology", "search", "estimate", "fuse", "list_kernels", "run_kernel",
+                         "autonomous_step"],
     "complexity": ["atlas", "impact", "simplify"],
     "goal_engine": ["propose_goal_tree"],
-    "self_maintenance": ["identify_constraint", "plan"],
+    "self_maintenance": ["identify_constraint", "plan", "cycle"],
     "align_prompt_library": ["put", "get", "history", "search", "render", "retire", "rollback", "catalogue",
                              "install_catalog"],
 }

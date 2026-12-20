@@ -71,7 +71,7 @@ def test_the_tool_run_alone_as_ci_runs_it_gets_the_same_answers(tmp_path):
                            "from g6.mcp import main; main()"], capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=300, cwd=tmp_path)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "0 problem(s) across 5 components and 22 operations" in done.stdout
+    assert "0 problem(s) across 5 components and 24 operations" in done.stdout
 
 
 def test_the_tools_own_dialog_agrees_to_the_sharing_it_asked_for_and_to_nothing_else():
