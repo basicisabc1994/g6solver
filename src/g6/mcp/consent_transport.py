@@ -28,6 +28,7 @@ from g6.core import cloud_consent as policy
 from g6.core.ledger import digest
 from g6.core.llm import LLMError
 from g6.core.agent_guidance import WITHHELD
+from g6.invariants import ERROR_CODE_PATTERN
 from g6.mcp.repair import INFERRED, WRITTEN
 
 _CONTROL = contextvars.ContextVar('g6_public_mcp_control', default=False)
@@ -90,7 +91,7 @@ def refusal_content(value, schema):
             return value
     card = envelope.get('warning_card')
     code = envelope.get('code') or (card.get('code') if isinstance(card, dict) else None)
-    if not isinstance(code, str) or not code.startswith('G6_E_'):
+    if not isinstance(code, str) or not ERROR_CODE_PATTERN.match(code):
         return value
     refused = {**envelope, 'code': code}
     if envelope is value:

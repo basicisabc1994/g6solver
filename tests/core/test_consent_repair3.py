@@ -211,11 +211,17 @@ CODE_RULES = {
     ("metaharness/api.py", "_offer", "rule", "ERROR_CODE_PATTERN.match"): "the code a model failure's words name",
     ("metaharness/reflex.py", "<module>", "import", "ERROR_CODE_PATTERN from g6.invariants"): "G6's own rule, imported",
     ("metaharness/reflex.py", "_reason", "rule", "ERROR_CODE_PATTERN.match"): "the code a stopped cycle's reason names",
-    ("mcp/review_loop.py", "<module>", "import", "ERROR_CODE_PATTERN from g6.invariants"): "G6's own rule, imported",
-    ("mcp/review_loop.py", "step", "rule", "ERROR_CODE_PATTERN.match"): "the code a withheld review's refusal names",
+    # restated (lead ruling, 0.5.1): 516a90b0 moved review_loop to g6.core.refusals' typed codes (code_of,
+    # refusal_code), so it no longer decides what a code is; its two entries left with that rule.
     ("mcp/corpus_build.py", "<module>", "import", "ERROR_CODE_PATTERN from g6.invariants"): "G6's own rule, imported",
     ("mcp/corpus_build.py", "_run_as_given", "rule", "ERROR_CODE_PATTERN.match"):
         "the code a refused template's card names",
+    ("mcp/consent_transport.py", "<module>", "import", "ERROR_CODE_PATTERN from g6.invariants"): "G6's own rule, imported",
+    ("mcp/consent_transport.py", "refusal_content", "rule", "ERROR_CODE_PATTERN.match"):
+        "the structured code that makes a reply a refusal to shape by its contract",
+    ("mcp/wire.py", "<module>", "import", "ERROR_CODE_PATTERN from g6.invariants"): "G6's own rule, imported",
+    ("mcp/wire.py", "_refusal_schema", "rule", "ERROR_CODE_PATTERN.pattern"):
+        "the refusal code's output-schema pattern is G6's rule itself",
 }
 #: Places that test a string against a ``G6_E`` literal to decide something else, and what they decide.
 OTHER_FACTS = {

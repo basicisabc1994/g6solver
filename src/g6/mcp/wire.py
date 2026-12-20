@@ -3,13 +3,15 @@
 from copy import deepcopy
 from functools import wraps
 
+from g6.invariants import ERROR_CODE_PATTERN
+
 
 def _refusal_schema(tool):
     """Keep wrapped ordinary results while admitting the shared refusal envelope."""
     schema = getattr(tool, "output_schema", None)
     if schema and schema.get("x-fastmcp-wrap-result"):
         schema = deepcopy(schema)
-        code = {"type": "string", "pattern": "^G6_E_"}
+        code = {"type": "string", "pattern": ERROR_CODE_PATTERN.pattern}
         refusal = {"type": "object", "properties": {
             "completion_state": {"const": "blocked-escalated"}, "code": code},
             "required": ["completion_state"]}
