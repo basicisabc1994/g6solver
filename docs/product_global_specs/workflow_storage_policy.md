@@ -42,6 +42,7 @@ refuses further choice writes; it never renews a dismissal. G6 never changes the
 | `events`: what G6 observed in a run | 180 days | `tasks/<task-id>/runs/<run-id>.jsonl` |
 | `sessions`: the typed event sequence index | 180 days | `sessions/<session-id>.json` |
 | `sessions`: conservative typed event accounting, removed with the index | 180 days | `sessions/<session-id>.usage.json` |
+| `sessions`: the versioned index and accounting in one document, replacing the pair above | 180 days | `sessions/<session-id>.state.json` |
 | `annotations`: your corrections | 180 days | `tasks/<task-id>/annotations.jsonl` |
 | `decisions`: suggestions you adopted, dismissed or reopened | 365 days | `decisions.jsonl`, `tasks/<task-id>/decisions.jsonl` |
 | `feedback`: opt-in, invitations and what you answered | 180 days | `feedback.jsonl` |
