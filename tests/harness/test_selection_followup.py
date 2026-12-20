@@ -112,9 +112,11 @@ def test_repeated_foreign_loading_has_one_unknown_per_source(monkeypatch):
 
 def test_inside_loading_field_is_classified_and_strict():
     from tests.harness.test_runner_report_schema import observation_fields
-    from tests.harness.test_the_phase_reading_is_total import plugin_fields, producer_fields
+    from tests.harness.test_the_phase_reading_is_total import PLUGIN_INTERNAL, plugin_fields, producer_fields
 
-    assert set(rt.REPORT_FIELDS) == producer_fields() | set(plugin_fields()) | observation_fields()
+    # restated (lead ruling, 0.5.1): the plugin's private git_errors telemetry (PLUGIN_INTERNAL) is popped by
+    # _progress and never becomes a report field, so it is not a schema field either.
+    assert set(rt.REPORT_FIELDS) == producer_fields() | (set(plugin_fields()) - PLUGIN_INTERNAL.keys()) | observation_fields()
     raw = report({"setup": "passed", "call": "passed", "teardown": "passed"})
     assert rt.read_report({**raw, "loaded_inside": {"calc": "calc.py"}}).valid
     for wrong in (None, False, [], {"calc": False}, {1: "calc.py"}):

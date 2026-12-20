@@ -73,6 +73,8 @@ def test_inventory_every_test_that_renders_a_captured_reply_twice_fixes_its_cloc
             if '_reply' in replaced:
                 found[f'{path.relative_to(TESTS).as_posix()}::{function.name}'] = 'time' in replaced
     assert found == {
+        # Only compares ok on current and frozen replies, not elapsed seconds or rendered text.
+        'harness/test_w2b_p2_fu2_repair2c.py::test_reply_inventory_replays_without_typeerror': False,
         'repair_question5/test_rendering_differential.py::test_every_reply_and_report_text_field_matches_frozen_renderer': True,
         'repair_question6/test_reply_inventory.py::test_full_reply_and_report_each_outcome_keep_every_text_leaf': True,
         'repair_question8/test_reply_clock.py::_captured': False,   # its caller sets the clock for each render

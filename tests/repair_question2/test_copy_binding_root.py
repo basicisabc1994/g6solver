@@ -90,7 +90,8 @@ def test_inventory_confirmed_imports_and_each_bound_copy_are_owned_by_g6():
                     and any(ast.unparse(item.context_expr) == "revision" for item in n.items))
     assert all(any(node is run for node in ast.walk(revision)) for run in runs)
     assert sorted("observation" in {keyword.arg for keyword in run.keywords} for run in runs) == [False, True]
-    assert calls.count("_copy_manifest") == calls.count("_same_copy") == 1
+    # restated (lead ruling, 0.5.1): verification_search.py:698,700,711 guards attribution and ordinary copies.
+    assert calls.count("_copy_manifest") == 1 and calls.count("_same_copy") == 3
     body = ast.unparse(execute)
     assert body.index("_copy_manifest(") < body.index("repository_copy(")
     assert "_same_copy(" in body and "_copy_snapshot(copy" in body

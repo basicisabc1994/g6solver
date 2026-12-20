@@ -29,6 +29,7 @@ MODULES = {
 OUTSIDE_PREMISES = {
     "research/echa/episodes.py": "episode serialization and body integrity do not decide claim premises",
     "evidence/certificate.py": "the issuer's promotion path is not called by these research decisions",
+    "evidence/custody.py": "host-run custody and formal checker validation serve mapping promotion, not ECHA premise reads",
 }
 RAW_SUBJECT = {"fixture_version", "source_ref", "standard_sha256", "predicate_id", "scope",
                "artifact_sha256", "fixture_sha256", "evaluator_sha256", "artefact_sha256", "check_sha256",

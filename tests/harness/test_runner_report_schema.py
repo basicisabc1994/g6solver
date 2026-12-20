@@ -16,7 +16,7 @@ from g6.harness import patch_review as review
 from g6.harness import completion_loop, verification_search
 from g6.workforce import repo_tests
 from tests.harness.efu2_cases import FAILED, NODE, PASSED, assess_runs, report
-from tests.harness.test_the_phase_reading_is_total import checked, plugin_fields, producer_fields
+from tests.harness.test_the_phase_reading_is_total import PLUGIN_INTERNAL, checked, plugin_fields, producer_fields
 
 
 def schema():
@@ -305,7 +305,9 @@ def test_schema_classifies_every_producer_field_and_exact_nested_type(tmp_path, 
 
     fields = schema()
     assert observation_fields() == set(repo_tests.OBSERVATION_FIELDS)
-    assert set(fields) == producer_fields() | set(plugin_fields()) | observation_fields(), \
+    # restated (lead ruling, 0.5.1): the plugin's private git_errors telemetry (PLUGIN_INTERNAL) is popped by
+    # _progress and never becomes a report field, so it is not a schema field either.
+    assert set(fields) == producer_fields() | (set(plugin_fields()) - PLUGIN_INTERNAL.keys()) | observation_fields(), \
         "unclassified producer field or stale schema field"
     observation = observed(tmp_path, monkeypatch)
     for name, field in fields.items():
@@ -440,6 +442,7 @@ def test_duplicate_json_keys_and_wrong_plugin_types_cannot_be_sanitized_to_reada
 # Every product function that reads per-test report fields, found by AST. A new
 # consumer fails this inventory until it goes through the producer's reader.
 CONSUMERS = {
+    "harness/environment_failure.py": {"checks", "stopped"},  # validated RunReport parameter
     "harness/patch_review.py": {"_confined", "_listing", "_failed_ids", "phases_of", "_in_repository", "_verdicts", "_observed", "_on_base", "_not_loaded", "_not_found", "_collection_errors",
                                 # f7639fc9: the card's executed outcomes, from read_report's phases and body_result
                                 "_record"},
@@ -503,6 +506,14 @@ def test_every_report_consumer_uses_the_producer_validated_form_only():
             # LEAD NOTE 2026-12-02 (ruling LPF2-R): lookup_learning consumes stored receipt facts, not raw runner reports.
             if (rel, name) == ("workforce/receipt_store.py", "lookup_learning"):
                 assert {"lookup", "report_covers"} <= calls  # receipt custody and selector coverage are still required
+                continue
+            if (rel, name) == ("harness/environment_failure.py", "checks"):
+                # This helper receives the validated RunReport, rather than a raw producer mapping.
+                assert "not report.valid" in ast.unparse(functions[name])
+                assert "frozenset" in calls
+                continue
+            if (rel, name) == ("harness/environment_failure.py", "stopped"):
+                assert "checks" in calls and "checks(report)" in ast.unparse(functions[name])
                 continue
             if name == "_run":
                 assert "_progress" in calls  # builder consumes the schema-read progress, not a raw report

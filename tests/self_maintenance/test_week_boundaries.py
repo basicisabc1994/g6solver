@@ -689,6 +689,9 @@ def test_every_clock_the_budget_reads_gives_utc_where_it_is_defined():
             if isinstance(node, ast.ClassDef):
                 init = next((f for f in node.body if isinstance(f, ast.FunctionDef) and f.name == "__init__"), None)
                 takes[node.name] = {p for _, p in _clock_parameters(init)} if init is not None else set()
+    # These two clocks construct UTC directly; every other budget clock still uses the shared boundary.
+    direct_utc = {("g6.mcp.workflow", "export"), ("g6.mcp.workflow", "_window")}
+    seen_direct_utc = []
     inventory, loose = [], []
     for name, tree in trees.items():
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -698,7 +701,17 @@ def test_every_clock_the_budget_reads_gives_utc_where_it_is_defined():
                 where = f"{name}:{node.lineno}: {ast.unparse(node)}"
                 inventory.append(where)
                 parent = parents.get(node)
-                if not (_is_utc_call(parent) and parent.args and parent.args[0] is node):
+                owner = parents.get(node)
+                while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    owner = parents.get(owner)
+                key = (name, getattr(owner, "name", ""))
+                if key in direct_utc:
+                    assert ast.unparse(node) == "datetime.now(UTC)", where
+                    assert any(isinstance(n, ast.ImportFrom) and n.module == "datetime"
+                               and any(a.name == "UTC" and a.asname is None for a in n.names)
+                               for n in ast.walk(tree)), where
+                    seen_direct_utc.append(key)
+                elif not (_is_utc_call(parent) and parent.args and parent.args[0] is node):
                     loose.append(where)
         for function, parameter in _clock_parameters(tree):
             if name == "g6.operator.store" and function.name == "utc_clock":
@@ -720,6 +733,7 @@ def test_every_clock_the_budget_reads_gives_utc_where_it_is_defined():
                              and parent.arg in takes.get(_called(parents[parent]), set()))
                 if not (wrapped or handed_on or (rebound is not None and use.lineno > rebound)):
                     loose.append(f"{where}:{use.lineno}: {ast.unparse(parent)}")
+    assert sorted(seen_direct_utc) == sorted(direct_utc)
     known = {"g6.operator.store.__init__(clock)", "g6.operator.queue.__init__(clock)", "g6.metaharness.loop.__init__(now)",
              "g6.metaharness.runner.__init__(now)", "g6.metaharness.runner.run(now)", "g6.metaharness.runner.open_loop(now)"}
     assert known <= set(inventory), sorted(known - set(inventory))

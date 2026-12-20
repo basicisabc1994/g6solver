@@ -687,7 +687,11 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          # LEAD NOTE 2026-12-06: eda2ed44 learning_history (checked_repo and RepoRefused only)
          'g6.mcp.learning_history',
          # LEAD NOTE 2026-12-06: 50c392ae patch_checks (related_texts, diff_text, repository_copy, _in)
-         'g6.workforce.patch_checks')
+         'g6.workforce.patch_checks',
+         # restated (lead ruling, 0.5.1): importers added on the 0.5 line (bounded source reads, completion state,
+         # validated reports, shown names, and the premortem's listing of the repository's tests)
+         'g6.harness.candidate_standard', 'g6.harness.control', 'g6.harness.environment_failure',
+         'g6.harness.precoding', 'g6.harness.premortem', 'g6.harness.review_memory', 'g6.workforce.custody_runs')
 
 
 def crossings(roots=ROOTS, allowed: dict[str, str] | None = None) -> list[str]:
@@ -871,10 +875,10 @@ def test_the_folder_held_is_named_in_the_form_the_system_gives_and_containment_c
 #: matches any more fails it too.
 _NEVER_SHOWN = "never shown to a person or a model"
 ALLOWED = {
-    "g6.harness.completion_loop: source[:7991] + '... [cut]'":
-        "_reproduction_prefix: bounded model-written Python source, masked as a whole before cutting; "
-        "report.sources values are source text, while its path keys remain JSON data. The flow scan follows "
-        "the shared sources attribute name; no git filename becomes this source text",
+    "g6.harness.workflow.evidence: SourceCapture(identities, tuple(({'path': path, 'reason': 'dangling link, not captured'} for path in sorted(probe.dangling))))":
+        "capture_sources: dangling-link paths retained as structured capture metadata, never rendered text",
+    # restated (lead ruling, 0.5.1): one entry for the _reproduction_prefix cut; a repeated key let the later reason
+    # (below) replace this one silently, and ruff refuses it (F601).
     "g6.harness.patch_review: head + '/'": "_names: the pytest selection's file prefix compared with raw "
         "file identities to select a replay; never shown to a person or model and never opened",
     "g6.workforce.repo_tests: TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)":

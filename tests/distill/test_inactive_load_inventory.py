@@ -69,6 +69,7 @@ def test_no_other_module_can_import_or_alias_the_registration_loader():
     # aliases that a simple acceptance_gate-name search would miss.
     unrelated = {
         ('src/g6/mcp/review_loop.py', 'loop'),
+        ('src/g6/harness/control.py', 'loop'),  # completion session state, not registration loading
         ('src/g6/harness/workflow/adapters.py', 'completion_loop'),
         ('src/g6/harness/completion_hook.py', 'loop'),
         # LEAD NOTE (rc040 tipfix): 0.4.0's Stop defaults read the completion loop's own session state, as the hook does.
@@ -95,7 +96,9 @@ def test_no_other_module_can_import_or_alias_the_registration_loader():
     ('src/g6/distill/acceptance_gate.py', 'decide', 'decide_batch'),
     ('src/g6/distill/acceptance_gate.py', 'decide_batch', '_decide_batch'),
     ('src/g6/distill/acceptance_gate.py', 'restore', '_decide_batch'),
-    ('src/g6/mcp/distill_backend.py', 'run', 'decide_batch'),
+    # restated (lead ruling, 0.5.1): backend run forwards to work, which retains guarded decide_batch admission.
+    ('src/g6/mcp/distill_backend.py', 'run', 'work'),
+    ('src/g6/mcp/distill_backend.py', 'work', 'decide_batch'),
 ])
 def test_public_routes_keep_the_guarded_admission_edge(file, owner, target):
     tree = ast.parse((ROOT / file).read_text(encoding='utf-8'))

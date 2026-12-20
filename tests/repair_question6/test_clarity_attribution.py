@@ -31,6 +31,8 @@ def attributed(reply):
 
 
 def test_observed_reply_keeps_all_base_fields_after_checked_additive_attribution(monkeypatch):
+    # restated (lead ruling, 0.5.1): control.py:380-388 adds optional claim advice; disable it for frozen attribution parity.
+    monkeypatch.setenv('G6_OVERCLAIM', 'off')
     renderer = {'__name__': 'clarity_base_renderer'}
     text = subprocess.check_output(['git', 'show', '2d9a37f6:src/g6/harness/patch_report.py']).decode('utf-8')
     exec(compile(text, '<base renderer>', 'exec'), renderer)

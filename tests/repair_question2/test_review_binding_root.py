@@ -101,7 +101,11 @@ def test_inventory_binding_checks_the_single_read_and_single_serialization():
     tree = ast.parse((root / 'review_reply.py').read_text())
     writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'save')
     text = ast.unparse(writer)
-    assert text.count('json.dumps(') == 1
+    # restated (lead ruling, 0.5.1): save delegates its one representation to _saved_bytes (review_reply.py:67-85).
+    assert text.count('_saved_bytes(reply)') == 1
+    serialized = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_saved_bytes')
+    # restated (lead ruling, 0.5.1): _saved_bytes owns the one durable JSON serialization (review_reply.py:67-72).
+    assert ast.unparse(serialized).count('json.dumps(') == 1
     assert 'out.write(data)' in text and 'review_binding.write(path, reply, data)' in text
 
 

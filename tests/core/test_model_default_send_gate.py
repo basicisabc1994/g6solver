@@ -226,11 +226,26 @@ def test_every_physical_model_send_reaches_the_one_gate():
         ('harness/verification_proposer.py', '_RecordedMessages.create'): 'sdk_send',
         ('agents/_runtime/cli.py', 'CliAgentRunner.run'): 'process_admission',
     }
+    # Semantic request contexts over-discovered by the physical request-name scan, reviewed and body-pinned.
+    semantic_scope_bodies = {
+        ('grounding/advisory.py', 'GroundingBlock.infer'):
+            'dfb6fe8667cd818fd4be6365aab74870c3cc3e5dc2baf2a61390644252495504',
+        ('grounding/model_reading.py', '_record'):
+            'f931feeb9b814b62193194e0153f4ed67dffd15ea7b91b61bffaad9527359fea',
+        ('harness/candidate_standard.py', 'reading_scope'):
+            '719a9b5a90b2bc99120565fbf1bb76c9c103904b96596054cf5a3d5d88ec01c0',
+        ('mcp/__init__.py', 'invoke_reply'):
+            '2fa8c37353d9d491d2ac867594cc0b644bd75db1caecf2555db0a97d83c7b32c',
+    }
     sites = send_sites(sources)
     # These are explicit dispositions, not discovery filters. A computed program
     # is visible even where review establishes a non-model or forwarding role.
     # Counts also prevent another call in a reviewed owner inheriting its disposition.
     dispositions = {
+        ('grounding/advisory.py', 'GroundingBlock.infer'): (1, 'lexical-only semantic request; advisory extraction uses the shared consent-gated reader'),
+        ('grounding/model_reading.py', '_record'): (1, 'lexical-only semantic request around quote checking; no transport'),
+        ('harness/candidate_standard.py', 'reading_scope'): (1, 'semantic request context; default caller and semantic reader preserve consent'),
+        ('mcp/__init__.py', 'invoke_reply'): (1, 'lexical-only semantic request and reuse of the host request; no physical send'),
         ('core/host_models.py', '_run'): (1, 'forwarding: all host _run callers are gated routes above'),
         ('core/component_process.py', 'run_contained'): (1, 'generic confined transport; callers require review'),
         ('core/outside.py', '_run'): (1, 'version/capability probe via confined transport, no model prompt'),
@@ -303,11 +318,15 @@ def test_every_physical_model_send_reaches_the_one_gate():
             nodes = fn.body
         return fn
 
-    assert dispositions.keys() == REVIEWED_TRANSPORT_BODIES.keys(), 'unbound reviewed dispositions'
+    reviewed_bodies = REVIEWED_TRANSPORT_BODIES | semantic_scope_bodies | {
+        # restated (lead ruling, 0.5.1): repo_tests.py:3961-3982 adds launch-pid capture to the same owned transport.
+        ('workforce/repo_tests.py', '_bounded'): '7ece82e124fd0de76f82d00fd5022b2a1caf100e71dbae3b70ea73d63f4315e7',
+    }
+    assert dispositions.keys() == reviewed_bodies.keys(), 'unbound reviewed dispositions'
     for key, (count, reason) in dispositions.items():
         assert reason and len(sites[key]) == count, (key, 'changed transport needs reviewed disposition', sites[key])
         fingerprint = hashlib.sha256(ast.dump(definition(*key), **_DUMP).encode()).hexdigest()
-        assert fingerprint == REVIEWED_TRANSPORT_BODIES[key], (key, 'changed body needs reviewed disposition')
+        assert fingerprint == reviewed_bodies[key], (key, 'changed body needs reviewed disposition')
     # A route is credited only when its body reaches the gate, including shared helpers.
     helpers = {
         ('self_maintenance/usage.py', '_note_launch'): '_start_model_call',

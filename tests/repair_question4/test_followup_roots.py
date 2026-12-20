@@ -137,10 +137,18 @@ def test_exception_handler_inventory_never_replaces_an_observation():
     run = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'run')
     handlers = [n for n in ast.walk(run) if isinstance(n, ast.ExceptHandler)]
     assert handlers
+    receipt_failures = []
     for handler in handlers:
         code = ast.unparse(handler)
+        if code == "except (OSError, ValueError):\n    reading['custody_receipt'] = ''":
+            # A failed optional receipt cannot replace the existing diagnostic observation.
+            receipt_failures.append(code)
+            assert len(handler.body) == 1 and isinstance(handler.body[0], ast.Assign)
+            assert ast.unparse(handler.body[0].targets[0]) == "reading['custody_receipt']"
+            continue
         assert 'result.update(result=NOT_RUN' not in code
         assert 'raise' in code or "record_error(" in code
+    assert len(receipt_failures) == 1
 
 
 @pytest.mark.parametrize('first', ['passed', 'failed', 'error'])

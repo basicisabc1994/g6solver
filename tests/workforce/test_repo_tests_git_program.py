@@ -52,6 +52,21 @@ def test_no_argv_g6_starts_begins_with_a_bare_git():
     # a tool's outside=("git",) in skills/corpus.py (7c4b8882) names the program it needs, for the selector; it is
     # no argv and starts nothing
     bare = re.compile(r"""(?<!outside=)[\[(]\s*["']git(?:\.exe)?["']\s*,""")
+    # These literal matches name/recognise the program; none starts an argv.
+    named = {
+        ("harness/environment_failure.py", 'git = find_program("git", environ=env)'):
+            "installed absolute git discovery for the confined independent control",
+        ("harness/environment_failure.py", 'if program.name.lower() not in ("git", "git.exe"):'):
+            "telemetry executable-name comparison, no launch",
+        ("harness/environment_failure.py", 'if not program.is_absolute() and str(program).lower() not in ("git", "git.exe"):'):
+            "telemetry executable-name comparison, no launch",
+        ("workforce/repo_tests.py", 'if name in ("git", "git.exe") and bound and result:'):
+            "typed exception telemetry recognises Git; it starts no process",
+    }
+    matched = {(path.relative_to(SRC).as_posix(), line.strip()) for path in sorted(SRC.rglob("*.py"))
+               for line in path.read_text(encoding="utf-8").splitlines() if bare.search(line)}
+    assert set(named) <= matched and all(named.values())
     hits = [f"{path.relative_to(SRC).as_posix()}:{number}" for path in sorted(SRC.rglob("*.py"))
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if bare.search(line)]
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if bare.search(line) and (path.relative_to(SRC).as_posix(), line.strip()) not in named]
     assert hits == []

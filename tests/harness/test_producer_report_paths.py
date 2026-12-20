@@ -358,6 +358,15 @@ def test_all_report_return_sites_use_an_exercised_builder():
                         assert set(values) == {"status", "reason"}
                         assert ast.literal_eval(values["status"]) == "uncertain"
                     continue
+                if name == "run_at_base" and expression == "ran":
+                    assignments = [n for n in ast.walk(functions[name]) if isinstance(n, ast.Assign)
+                                   and [ast.unparse(t) for t in n.targets] == ["ran"]]
+                    stores = [n for n in ast.walk(functions[name]) if isinstance(n, ast.Name)
+                              and n.id == "ran" and isinstance(n.ctx, ast.Store)]
+                    assert len(assignments) == len(stores) == 1
+                    assert isinstance(assignments[0].value, ast.Call)
+                    assert ast.unparse(assignments[0].value.func) == "_run"
+                    continue
                 # behaviour_runner.run: the observation exit's builder (``observed``,
                 # test_the_observation_exit_writes_a_record_of_the_schema).
                 assert (expression in ("found", "results") or expression.startswith((

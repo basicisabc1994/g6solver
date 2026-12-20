@@ -203,7 +203,10 @@ def test_every_class_or_send_replacement_is_at_construction_and_every_capture_us
                 if isinstance(target, ast.Attribute) and target.attr == "__new__":
                     constructors.add((file, scope, ast.unparse(target)))
                 if isinstance(target, ast.Attribute) and target.attr in {"__class__", "complete", "_command", "_launch"}:
-                    if (file, scope, target.attr) == ("sources/australian_legal_corpus/store.py", "Index.build", "complete"):
+                    if (file, scope, target.attr) in {
+                            ("sources/australian_legal_corpus/store.py", "Index.build", "complete"),
+                            ("harness/workflow/lifecycle.py", "_SessionTimes.__init__", "complete"),
+                            ("harness/workflow/lifecycle.py", "_session_times", "complete")}:
                         data_fields.add((file, scope, target.attr))
                     else:
                         replacements.add((file, scope, target.attr))
@@ -225,7 +228,9 @@ def test_every_class_or_send_replacement_is_at_construction_and_every_capture_us
         visit(ast.parse(path.read_text(encoding="utf-8")), path.relative_to(root).as_posix())
     assert replacements == set(), replacements
     assert constructors == {("self_maintenance/usage.py", "", "host_models._HostCaller.__new__")}, constructors
-    assert data_fields == {("sources/australian_legal_corpus/store.py", "Index.build", "complete")}
+    assert data_fields == {("sources/australian_legal_corpus/store.py", "Index.build", "complete"),
+                           ("harness/workflow/lifecycle.py", "_SessionTimes.__init__", "complete"),
+                           ("harness/workflow/lifecycle.py", "_session_times", "complete")}
     assert captures == {("self_maintenance/usage.py", "_host_input"),
                         ("self_maintenance/usage.py", "_InputHandle.read"),
                         ("self_maintenance/usage.py", "_create_copy"),

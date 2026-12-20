@@ -483,6 +483,13 @@ PLACES.update({("harness/patch_report.py", "_investigated", expression):
     "f-string: code('base ' + str(r.get('base')), 40)", "f-string: code('patch ' + str(r.get('patch')), 40)")})
 
 
+# The plain-text question forwards to the same call/outcome renderers as the form.
+PLACES.update({("harness/behaviour_question.py", "question_text", expression):
+               "shared shown_call/shown_outcome through _call/_said; values use _value's one encoding"
+               for expression in ("_call(question)", "_said(outcomes.get(LABELS[0]))",
+                                  "_said(outcomes.get(LABELS[1]))")})
+
+
 def test_every_place_the_slice_handles_an_outcome_goes_through_the_one_encoding():
     found = places()
     assert sorted(found - set(PLACES)) == [], "unclassified: route it through encoded/decoded, or classify it"

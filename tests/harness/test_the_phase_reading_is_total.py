@@ -322,8 +322,8 @@ COPY = "what the run's copy left out or the run loaded from elsewhere: _loaded_e
 RECEIPT = "the run's test receipt, or why it has none: the coding gate reads it"
 #: Every field of the runner's report the phase reading does not read, with why.
 NOT_READ = {
-    "check_digests": "pre-run test-file byte digests bound to the repository in _learning_binding for retained "
-                     "outcome reuse; neither a phase outcome nor evidence that a test ran",
+    # restated (lead ruling, 0.5.1): check_digests is listed once, below; a repeated key let the later reason replace
+    # this one silently, and ruff refuses it (F601).
     "environment_checks": "G6's independently controlled environment diagnosis, read by environment_failure.checks; "
                           "never a phase outcome",
     "environment_control": "G6's own probe and scope, read by environment_failure.checks; never a phase outcome",
@@ -333,6 +333,8 @@ NOT_READ = {
     "degraded": COUNT + " (a summary of the counts)", "completed": COUNT + " (a summary of the counts)",
     "failure_messages": ANNOTATION, "os_errors": ANNOTATION, "failure_records": ANNOTATION,
     "missing_modules": "module names from exception objects, read by dependency guidance",
+    "unresolved_imports": "parent-bound unresolved module names; verification_search dependency guidance, not phases",
+    "import_failure_reason": "parent-bound import disposition read by RunReport.dispositions, not a phase listing",
     "probe_observations": "the producer's bounded G6 payload, read by verification_search",
     "python_sources": "Python names from the copy's pre-run snapshot, read by shared loaded_from ownership",
     "changed": "the tracked files the run changed: its verdict says so (changed_tracked_files, never believed)",
@@ -400,6 +402,15 @@ def plugin_fields() -> dict[str, ast.expr]:
                 if ast.unparse(value) in {"json.dump", "__import__('json').dump"}:
                     dumps.add(argument.arg)
     calls = [n for n in ast.walk(write) if isinstance(n, ast.Call) and ast.unparse(n.func) in dumps]
+    # The additional lifecycle sidecar is not the progress report; pin its exact payload and destination.
+    lifecycle = [n for n in calls if ast.unparse(n.args[0]) == "self.capture_active"]
+    if lifecycle:
+        assert len(lifecycle) == 1
+        sidecar = next(n for n in ast.walk(write) if isinstance(n, ast.With)
+                       and any(child is lifecycle[0] for child in ast.walk(n)))
+        assert [ast.unparse(i.context_expr) for i in sidecar.items] == [
+            "_open(str(destination) + '.capture-active.json', 'w', encoding='utf-8')"]
+    calls = [n for n in calls if n not in lifecycle]
     assert len(calls) == 1, "the plugin must have exactly one captured JSON writer"
     dump = calls[0]
     payload = next(n.value for n in ast.walk(write) if isinstance(n, ast.Assign)

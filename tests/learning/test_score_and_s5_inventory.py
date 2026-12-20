@@ -60,6 +60,9 @@ def test_all_numeric_score_reads_have_a_reviewed_owner():
                     ("g6/core/discovery.py", "find"): 2,
                     ("g6/ml/_types.py", "_leakage_findings"): 4,
                     ("g6/operator/queue.py", "rank"): 1,
+                    ("g6/harness/outcome_history.py", "_retrieve"): 1,  # retained-check retrieval rank
+                    ("g6/harness/review_memory.py", "retained"): 1,  # records that retrieval rank
+
                     ("g6/knowledge/knowledge_indexer/index.py", "find"): 1,
                     ("g6/ml/adapt_automl/flaml_child.py", "search"): 2}
     assert reads == Counter({**other_scores, ("g6/learning/scoring.py", "_read_judge_score"): 1})
