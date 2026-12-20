@@ -185,7 +185,11 @@ def test_transport_mutation_and_protocol_errors():
         async with Client(server) as client:
             return await client.call_tool('fail', {}, raise_on_error=False)
     error = asyncio.run(run())
-    assert error.is_error and 'PRIVATE_EXCEPTION' not in str(error)
+    # restated (lead ruling, 0.5.1): since 0.5.0 the wire boundary (every registered tool, 0b487b1a; every handler
+    # exception, 2d914b00) answers a raising handler with the blocked-escalated envelope, detail withheld, so the
+    # failure is carried by that envelope instead of the protocol error flag; no exception content reaches the client.
+    assert not error.is_error and error.structured_content["completion_state"] == "blocked-escalated"
+    assert 'PRIVATE_EXCEPTION' not in str(error)
 
 
 def test_guard_covers_less_than_it_guards_code_inventories():

@@ -33,7 +33,6 @@ def test_a_field_g6_does_not_know_is_kept():
     (lambda s: s.update(code="not a code"), "state.code"),
     (lambda s: s.update(requests_sent=-1), "state.requests_sent"),
     (lambda s: s.update(requests_sent=True), "state.requests_sent"),
-    (lambda s: s["reviews"][0].pop("patch"), "state.reviews[0].patch"),
     (lambda s: s.update(rounds=[{"failing": ["x"], "text": "t"}]), "state.rounds[0].tree"),
     (lambda s: s.update(sets={"scout": {"where": "w", "left_out": "", "at_base": None}}), "state.sets[0].at_base"),
     (lambda s: s.update(sets={"scout": {"where": "w", "left_out": "", "at_base": {
@@ -47,6 +46,21 @@ def test_a_record_out_of_its_shape_names_the_field_and_is_refused(change, where)
     assert refused.value.where == where
     with pytest.raises(records.RecordError):
         records.encode_state(state)
+
+
+def test_a_review_without_its_patch_reads_as_retained_but_is_never_written():
+    # restated (lead ruling, 0.5.1): P2 keeps 0.4.0 retained reviews (no patch field) readable from disk, while a
+    # new save still refuses the review that lacks its patch and names the field.
+    state = json.loads(body(SETTLED))
+    state["reviews"][0].pop("patch")
+    loaded = records.read_state(body(state))
+    assert records.readable(loaded) and loaded == state and "patch" not in loaded["reviews"][0]
+    with pytest.raises(records.RecordError) as refused:
+        records.encode_state(state)
+    assert refused.value.where == "state.reviews[0].patch"
+    with pytest.raises(records.RecordError) as refused:
+        records.encode_state(loaded)
+    assert refused.value.where == "state.reviews[0].patch"
 
 
 def test_a_scout_sets_run_at_the_base_is_in_its_shape_as_the_loop_writes_it():

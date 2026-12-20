@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from g6.core.llm import FakeLLM
 from g6.harness import session_frame as sf
 from g6.harness.protected_inventory import ManifestEntry, ProtectedInventory, ProtectedManifest
 from g6.harness.workflow_boundary import EventBoundary
@@ -362,7 +363,9 @@ def test_the_prompt_reaches_the_model_the_review_asks_as_text_only(session):
         seen.append(llm.complete("G6 SYSTEM", "the diff"))
         return {"assessment": {"outcome": "supported_within_scope"}}
 
-    stub = rig.Fixed("ordinary", careful="careful")
+    # restated (lead ruling, 0.5.1): since 0.5.0 the send guard refuses a caller it cannot identify (a plain object
+    # with a complete method reads as cloud:unknown), so the same fixed replies come from the identified local fake.
+    stub = FakeLLM(lambda system, user: "careful" if "CAREFUL" in system else "ordinary")
     case = imp.ReviewCase("repo", "Repair addition.", REQUIREMENTS)
     made = imp.review_workflow({"a": case, "b": case}, dev={"b": "supported_within_scope"},
                                held_out={"a": "supported_within_scope"}, review=review, model=stub, propose=True)

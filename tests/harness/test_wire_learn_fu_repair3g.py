@@ -214,9 +214,20 @@ def test_real_mcp_in_scope_grant_asks_and_records_exactly_once(mcp_world, monkey
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows literal alias capture")
-def test_real_mcp_frozen_alias_refuses_before_dialog(mcp_world):
+def test_real_mcp_frozen_alias_refuses_before_dialog(mcp_world, monkeypatch):
     """Preserve the MCP pre-consent capture guard with a real frozen tree and no capture double."""
     core, root, wf, mid, standard = mcp_world
+    # restated (lead ruling, 0.5.1): R2 refuses an unconfirmed mission before the capture guard, so the mission is
+    # confirmed through the MCP door first, as in the in-scope grant case; a confirmation here only reads the status.
+    monkeypatch.setattr(coding, "advance", lambda wf, mid: service.status(wf, mid))
+
+    async def confirm():
+        async with core.Client(core.build_server(), elicitation_handler=core.named) as client:
+            return await core.finished(client, core.data(await client.call_tool("g6_mission_confirm",
+                                                                                {"mission_id": mid})))
+
+    assert asyncio.run(confirm())["ok"] is True
+    assert not wf.runtime.confirmation_pending(mid)
     snapshot = bench._repo(standard["snapshot"], wf.venture_id)
     literal_alias = bench._literal_path(snapshot / "policy.py.")
     before = _evidence(wf)

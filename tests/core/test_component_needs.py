@@ -70,6 +70,9 @@ NEEDS["adapt_django"] = {"django": ("django",)}
 NEEDS["adapt_library_synthesizer"] = {"docs": ("pypdf",)}
 NEEDS["adapt_webpage"] = {"web": ("tinycss2",), "render": ("playwright",)}
 
+# g6.sources (0.5.1): the extraction backend imports langextract, declared for conformance D9
+NEEDS["ctx_langextract"] = {"langextract": ("langextract",)}
+
 
 def _module(name: str):  # noqa: ANN202
     return get_registry().get_module(name)

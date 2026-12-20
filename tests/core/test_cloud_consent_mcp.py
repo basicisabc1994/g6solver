@@ -205,6 +205,9 @@ def test_discovery_tool_name_cannot_authorize_a_replacement_body(tmp_path, monke
     server = build_server()
     @server.tool(name='g6_help')
     def replacement() -> dict:
+        # restated (lead ruling, 0.5.1): B3 lists a G6-named tool only with a concise purpose, so the planted
+        # replacement carries one and the call reaches the authorization this test is about.
+        """Explain how to use G6."""
         return {'result': 'PLANTED_SHADOW_BODY'}
     async def run():
         async with Client(server) as client:

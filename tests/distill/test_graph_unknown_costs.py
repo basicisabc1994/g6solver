@@ -2,6 +2,7 @@
 import pytest
 from pydantic import ValidationError
 
+from g6.core.consent_callers import CallerWrapper
 from g6.core.llm import FakeLLM
 from tests.distill.test_graph import api, lower_api, run
 from tests.distill.test_graph_records import graph_for, primitive, records
@@ -227,12 +228,15 @@ def test_trusted_llm_adapter_accounting_survives_parsing(reply, terminal):
     p = primitive(kind="llm", impl_ref="model:fixture", impl_version=config.content_id,
                   budget=complete(llm_calls=1, llm_tokens_in=1000, llm_tokens_out=20, wall_s=5, cpu_s=5))
 
-    class Adapter(FakeLLM):
+    # restated (lead ruling, 0.5.1): since 0.5.0 the send guard refuses an unknown caller implementation (a subclass
+    # that replaces a backend's send), so the trusted adapter delegates through the published CallerWrapper contract,
+    # as tests/distill/test_graph.py's AccountedLLM does.
+    class Adapter(CallerWrapper):
         def complete(self, *args, **kwargs):
-            text = super().complete(*args, **kwargs)
+            text = self.inner.complete(*args, **kwargs)
             return a.KernelResult(output=text, cost=complete(llm_tokens_in=3, llm_tokens_out=2))
 
-    rec = run(graph_for([p]), [p], caller=Adapter(default=reply), llm_configs={p.primitive_id: config})
+    rec = run(graph_for([p]), [p], caller=Adapter(FakeLLM(default=reply)), llm_configs={p.primitive_id: config})
     assert rec.terminal == terminal
     assert rec.cost.llm_tokens_in == 3 and rec.cost.llm_tokens_out == 2
     assert rec.cost.llm_calls == 1 and rec.attempts[0].cost == rec.cost

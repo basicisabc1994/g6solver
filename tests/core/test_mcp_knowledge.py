@@ -319,7 +319,8 @@ def test_no_roots_named_means_nothing_can_be_added(tmp_path, monkeypatch):
     monkeypatch.delenv("G6_KNOWLEDGE_ROOTS", raising=False)
     monkeypatch.chdir(made.project)
     dialog = Dialog()
-    reply = call(build_server(), "g6_knowledge_add", {"path": str(made.folder)}, dialog).data
+    # restated (lead ruling, 0.5.1): _walk.py:94-105,194-196 checks credential ancestors before root admission.
+    reply = call(build_server(), "g6_knowledge_add", {"path": "knowledge"}, dialog).data
     # The setting is no longer named to the agent: commit 0b400900, lead ruling 2026-11-21 (rc-wrp). With no root
     # listed, the refusal says so (g6._context_engine._scope.inside since ff7a375b), not that the path is outside one.
     assert reply["ok"] is False and "G6_KNOWLEDGE_ROOTS" not in reply["error"] and dialog.questions == []

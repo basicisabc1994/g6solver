@@ -377,8 +377,10 @@ def _read(spec, observations=()):
     ("change", "passed", "printed_refusal", "unconfirmed_failure"),
     # review 5 (E8, E9): a preserve check whose own file the patch stops collecting fails, and the base decides
     ("preserve", "passed", "not_collected", "counterexample"),
-    ("preserve", "passed", "not_collected_outside", "counterexample"),
-    ("preserve", "not_collected_outside", "not_collected_outside", "fails_on_base_too"),
+    # restated (lead ruling, 0.5.1): since 0.5.0 (625d36e4, run-bound import custody) a collection that failed outside
+    # the repository's own code cannot supply a preserve comparison on either tree, so both are check errors.
+    ("preserve", "passed", "not_collected_outside", "check_error"),
+    ("preserve", "not_collected_outside", "not_collected_outside", "check_error"),
     ("change", "passed", "not_collected", "unconfirmed_failure"),
     ("change", "passed", "not_collected_outside", "check_error"),   # a module outside the repository: not the patch's
 ])

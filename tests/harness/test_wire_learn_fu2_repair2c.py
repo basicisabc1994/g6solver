@@ -43,10 +43,13 @@ RULES = [
     pytest.param("policy.py:stream", "contain no stream or single-colon spelling.", id="stream"),
     pytest.param("policy.py::$DATA", "contain no stream or single-colon spelling.", id="stream-data"),
     pytest.param("tests/test_policy.py:::test_accepts", "contain no stream or single-colon spelling.", id="colon"),
-    *[pytest.param(node, "use nonempty path components starting with a letter, digit or '_', followed only "
-                  "by letters, digits, '_', '.' or '-'.", id=label)
+    # restated (lead ruling, 0.5.1): P3/R3 allow leading dots in a path component (".hidden/" now selects), so the
+    # start rule is held by components that still begin with a refused character, with or without leading dots.
+    *[pytest.param(node, "use nonempty path components with optional leading dots then a letter, digit or '_', "
+                  "followed only by letters, digits, '_', '.' or '-'.", id=label)
       for node, label in [("tests//test_policy.py", "empty-component"),
-                          (".hidden/test_policy.py", "component-start"),
+                          ("tests/-hidden/test_policy.py", "component-start"),
+                          (".-hidden/test_policy.py", "dot-component-start"),
                           ("tests/test+policy.py", "component-character")]],
     pytest.param("tests/test_policy.py::3accepts", "use ASCII identifiers for named nodes.", id="node-name"),
     pytest.param("tests/test_policy.py::", "use ASCII identifiers for named nodes.", id="empty-node"),
@@ -105,6 +108,13 @@ def test_each_grammar_rule_refuses_with_its_exact_reason_before_effects(tmp_path
 @pytest.mark.parametrize("node", [NODE, NODE + "[literal-1]", "tests/test_policy.py::TestPolicy::test_accepts[a.b]",
                                  "tests/test_policy.py", "pkg-1/test_policy.py::test_accepts[_-1]"])
 def test_literal_node_controls_keep_the_closed_grammar(node):
+    assert truth._test_selection_error(node) == ""
+
+
+# restated (lead ruling, 0.5.1): P3/R3 accept a leading-dot component; "." and ".." components stay refused.
+@pytest.mark.parametrize("node", [".hidden/test_policy.py::test_accepts", "tests/.moved/test_policy.py",
+                                 ".g6_harness/test_replay_0123abcd.py"])
+def test_leading_dot_components_keep_the_closed_grammar(node):
     assert truth._test_selection_error(node) == ""
 
 

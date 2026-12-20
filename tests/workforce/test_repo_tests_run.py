@@ -591,7 +591,11 @@ def test_i4_a_dependency_missing_here_imported_inside_the_code_under_test_reads_
     _write(repo, "lazy.py", "def frame():\n    import g6_missing_dep_abc\n    return g6_missing_dep_abc.x\n")
     _write(repo, "tests/test_lazy.py", "from lazy import frame\n\n\ndef test_frame():\n    assert frame() is not None\n")
     found = rt.run(repo, ["tests/test_lazy.py"])
-    assert found["verdict"] == "collection_error" and found["said"] == rt.SAID["collection_error"]
+    # restated (lead ruling, 0.5.1): since 0.5.0 (98351d89, the child-fact import classification) a body failure keeps
+    # its body verdict and its import disposition travels beside it; an import from outside the repository reads as
+    # environment, the same classification it gets when it fails collection.
+    assert found["verdict"] == rt.FAILED
+    assert (found["import_failure_reason"], found["unresolved_imports"]) == ("environment", ["g6_missing_dep_abc"])
 
 
 def test_i4_a_real_failure_next_to_a_missing_dependency_is_still_a_failure(repo):

@@ -1,4 +1,5 @@
 """The discount example through the public review API; wiring arrives in phase 8."""
+import os
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,14 @@ def test_end_to_end_example():
              "checks": [prefix + "test_out_of_range_refused"]},
         ], search={"propose": False, "templates": False}, timeout_s=30,
     )
+    # restated (lead ruling, 0.5.1): a patch review runs only confined (BOUNDARY_HELP: G6_ALLOW_UNCONFINED does not
+    # change this), so where no operating-system boundary exists the example cannot reach the certificate field; as in
+    # tests/e2e/test_fresh_journey.py, a job that names its backend (G6_EXPECT_BACKEND) still fails instead.
+    if (reply.get("warning_card") or {}).get("code") == "G6_E_ISOLATION_UNAVAILABLE":
+        if os.environ.get("G6_EXPECT_BACKEND", "").strip():
+            raise RuntimeError(f"G6_EXPECT_BACKEND is set, yet the review was refused for want of a boundary: "
+                               f"{reply['warning_card'].get('message')}")
+        pytest.skip("no operating-system boundary can confine the review here (G6_E_ISOLATION_UNAVAILABLE)")
     if not reply.get("ok") or "assessment" not in reply:
         raise RuntimeError(f"review did not produce an assessment: {reply.get('code')}")
     assert "certificate" in reply["assessment"], "certificate field is absent"

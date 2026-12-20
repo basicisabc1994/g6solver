@@ -89,4 +89,6 @@ def test_without_its_typed_records_the_same_run_reads_as_uncollected(repo, monke
     """The control: the run's text alone (a run with no records, as from an older bootstrap) leads the reading."""
     monkeypatch.setattr(rt, "_failure_records", lambda counted: {})
     got = review(repo)
-    assert verdicts(got) == {"collection_error"}, got["assessment"]["scope"]["checks_run"]
+    # restated (lead ruling, 0.5.1): since 0.5.0 (98351d89) the printed text never leads the reading and a body failure
+    # keeps its body verdict, so without typed records the run is still "failed", never "could not be collected".
+    assert verdicts(got) == {"failed"}, got["assessment"]["scope"]["checks_run"]

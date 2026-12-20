@@ -179,7 +179,10 @@ def test_protocol_error_flag_survives_without_exception_content():
         async with Client(server) as client:
             return await client.call_tool('explode', {}, raise_on_error=False)
     result = asyncio.run(run())
-    assert result.is_error
+    # restated (lead ruling, 0.5.1): since 0.5.0 the wire boundary (every registered tool, 0b487b1a; every handler
+    # exception, 2d914b00) answers a raising handler with the blocked-escalated envelope, detail withheld, so the
+    # failure is carried by that envelope instead of the protocol error flag; no exception content reaches the client.
+    assert not result.is_error and result.structured_content["completion_state"] == "blocked-escalated"
     assert 'PRIVATE_EXCEPTION_DETAIL' not in str(result)
 
 

@@ -297,6 +297,12 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
     rig = core.Rig(tmp_path, monkeypatch)
     mid = rig.create()["mission_id"]
     wf = rig.wf
+    if mode != "ambiguous":
+        # restated (lead ruling, 0.5.1): R2 refuses an unconfirmed mission before its grant dialog, so the
+        # displayed-terms cases start from a mission the person confirmed in the client's own dialog.
+        assert rig.confirm(mid)["ok"] is True
+        assert not wf.runtime.confirmation_pending(mid)
+    status = wf.missions.get(mid)["status"]
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     rig.asked.clear()
@@ -333,8 +339,9 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
         (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
         rig.asked.clear()
         # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): an unconfirmed mission records no grant.
-        # Both accepted submits are refused: blocked-escalated, no submitted patch, no grant. Each retry has its own
-        # dialog, because a refusal records no grant.
+        # Both accepted submits are refused: blocked-escalated, no submitted patch, no grant.
+        # restated (lead ruling, 0.5.1): R2 refuses the unconfirmed mission before any grant dialog opens, so no
+        # retry asks the person at all, and the refusal names the missing confirmation.
         before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
         monkeypatch.setattr(api, "submit_patch", lambda *args, **kwargs: pytest.fail("a refused submit sent a patch"))
         for _ in range(2):
@@ -342,7 +349,9 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
             got = submit()
             assert got["completion_state"] == "blocked-escalated", got
             assert "mission" not in got, got
-            assert len(rig.asked) == 1 and f"Mission: {mid}." in rig.asked[0]
+            assert got["warning_card"]["code"] == "G6_E_HUMAN_APPROVAL_REQUIRED", got
+            assert rig.asked == []
             assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
+        assert status == "awaiting_plan"
     assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
-    assert wf.missions.get(mid)["status"] == "awaiting_plan"
+    assert wf.missions.get(mid)["status"] == status

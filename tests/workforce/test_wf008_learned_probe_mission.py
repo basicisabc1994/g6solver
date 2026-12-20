@@ -68,6 +68,12 @@ def _mission(wf, objective: str, function: str, *patches: str) -> tuple[str, dic
     return mid, found
 
 
+# restated (lead ruling, 0.5.1): since 0.5.0 (01b89c6e, c67703ce) a probe replays only the exact patch bytes a person
+# allowed for that mission, so after each later mission closes the person allows its patch before its review.
+def _allow_replay(wf, mid: str, text: str) -> None:
+    api.allow_execution(wf, "sample", approver, mission_id=mid, files={"policy.py": text})
+
+
 def test_wf008_an_approved_probe_that_disagrees_holds_a_later_mission_at_qualified_draft_and_asks_a_person(
         tmp_path, monkeypatch, confined_bench):
     monkeypatch.setenv(service.ENV_DB_DIR, str(tmp_path / "workforce"))
@@ -88,6 +94,10 @@ def test_wf008_an_approved_probe_that_disagrees_holds_a_later_mission_at_qualifi
                                        regression=not _hidden_evaluator(TEMPLATE.format(body=body, label="ready")),
                                        label_source={"kind": "hidden_evaluator", "run_id": f"hidden-{index}"})
                     for index, body in enumerate(BODIES)]
+        # restated (lead ruling, 0.5.1): since 0.5.0 (01b89c6e, c67703ce) a replay runs only the exact bytes a person
+        # allowed for this mission, so the person allows each labelled variant on mission 1's frozen copy first.
+        for variant in variants:
+            api.allow_execution(wf, "sample", approver, mission_id=first, files=variant.files)
         decision = cl.validate(probes, learned[0].theory_id, variants, cl.replayer(wf, first), policy=LENIENT)
         assert (decision.recommendation, decision.wins, decision.losses, decision.pairs) == ("promote", 3, 0, 5), \
             decision
@@ -97,6 +107,7 @@ def test_wf008_an_approved_probe_that_disagrees_holds_a_later_mission_at_qualifi
         second, closed = _mission(wf, "Fix accepts so that values above 100 are not accepted, and preserve its "
                                       "behavior.", "accepts", DISAGREEING)
         assert (closed["status"], closed["completion_state"]) == ("done", "qualified-draft"), closed
+        _allow_replay(wf, second, DISAGREEING)
         found = cl.review(wf, second, probes, request_id="req-wf008")
         assert check_envelope(found) == []
         assert (found["completion_state"], found["mission_state"], found["state_with_probes"], found["lowered"]) == (
@@ -113,6 +124,7 @@ def test_wf008_an_approved_probe_that_disagrees_holds_a_later_mission_at_qualifi
 
         third, kept = _mission(wf, "Make accepts refuse values above 100 and preserve its behavior.", "accepts",
                                AGREEING)
+        _allow_replay(wf, third, AGREEING)
         agreed = cl.review(wf, third, probes)
         assert check_envelope(agreed) == [] and [p["status"] for p in agreed["probes"]] == [cl.AGREES]
         assert agreed["questions"] == [] and agreed["lowered"] is False
@@ -128,6 +140,7 @@ def test_wf008_an_approved_probe_that_disagrees_holds_a_later_mission_at_qualifi
                                       "behavior.", "accepts", DISAGREEING)
         monkeypatch.delenv("G6_WORKFORCE_CERTIFICATE_POLICY")
         assert lifted["completion_state"] == "verified", lifted
+        _allow_replay(wf, fourth, DISAGREEING)
         held = cl.review(wf, fourth, probes)
         assert (held["mission_state"], held["state_with_probes"], held["completion_state"], held["lowered"]) == (
             "verified", "qualified-draft", "qualified-draft", True)

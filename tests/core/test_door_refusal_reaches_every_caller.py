@@ -37,6 +37,8 @@ CALLERS = {
     "core/compose.py": "test_a_composition_refuses_an_unread_answer_as_its_blocked_reply",
     "bundles/__init__.py": "test_a_bundle_result_refuses_unread_rows_in_the_shape_its_page_reads",
     "mcp/mission.py": "test_a_mission_reply_is_refused_by_its_guard",
+    # restated (lead ruling, 0.5.1): e969da19 made the solver hold its final answer at qualified-draft with the copy.
+    "solver/engine.py": "test_the_solvers_copy_reads_one_answer_string_and_never_meets_the_budget",
 }
 
 
@@ -51,6 +53,20 @@ def test_the_inventory_is_every_module_that_calls_the_doors_copy():
     found = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
              if named.search(path.read_text(encoding="utf-8"))}
     assert found == set(CALLERS), "a new caller of the door's copy answers AnswerNotRead with its own refusal, shown here"
+
+
+def test_the_solvers_copy_reads_one_answer_string_and_never_meets_the_budget():
+    """The solver hands the copy only the answer string it chose from an answer key, never the step's output, so
+    AnswerNotRead cannot reach it: a step whose output holds a value the copy would refuse still gives an answer, and
+    an answer that reads as verified is held at qualified-draft."""
+    from g6.solver import SolverInput, solve
+
+    with pytest.raises(door.AnswerNotRead):
+        door.held_copy({"rows": shared()}, "qualified-draft")
+    out = solve(SolverInput(goal="What is 2 + 2?", complexity_override="simple"),
+                {"code_construction": lambda ctx: {"answer": "verified", "rows": shared()}})
+    assert out.final_answer == "qualified-draft"
+    assert out.completion_state != "verified"
 
 
 # --- a pipeline of blocks ---------------------------------------------------------------------------------------------

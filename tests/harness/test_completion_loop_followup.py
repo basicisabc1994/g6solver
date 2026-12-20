@@ -126,9 +126,9 @@ def test_a_repeat_over_mcp_of_the_same_patch_gives_its_report_again_and_says_not
     first = review_loop.step(str(rig.repo), TASK, "same-task", base=rig.base)
     again = review_loop.step(str(rig.repo), TASK, "same-task", base=rig.base)
     assert len(rig.calls) == 1 and again["completion_state"] == first["completion_state"] == "qualified-draft"
-    # LEAD NOTE 2026-12-07: repair 2 ruling 4 (MCP labels every repeated completion report)
+    # restated (lead ruling, 0.5.1): review_loop.py:118-119 prefixes only a repeated delivery; the cached-task note already names the repeat.
     assert again["ending"] == "clean" and again["report"] == first["report"] and again["note"] == (
-        "Repeated completion report. " + loop.ALREADY_ENDED)
+        loop.ALREADY_ENDED)
 
 
 def test_a_run_stopped_by_its_boundary_after_a_finding_keeps_the_finding(rig, monkeypatch):

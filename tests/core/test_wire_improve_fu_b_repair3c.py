@@ -255,13 +255,19 @@ def test_extension_withheld_catalogue_keeps_builtins_without_grant(tmp_path, mon
                 result = await client.call_tool(name, arguments, raise_on_error=False)
                 assert not result.is_error, result.content
                 structured = result.structured_content
-                assert structured["code"] == "G6_E_CLOUD_CONSENT_REQUIRED"
+                # restated (lead ruling, 0.5.1): catalogue.py:185-203 returns the same shipped-only shape without revealing extensions.
+                assert set(structured) == {"result"}
                 reply = structured["result"] if published[name].outputSchema.get("x-fastmcp-wrap-result") else structured
-                assert reply["code"] == structured["code"]
-                assert check_envelope(reply) == []
-                assert reply["completion_state"] == "blocked-escalated"
-                assert reply["repair"]["call"]["tool"] == "g6_cloud_grant"
-                assert "component_catalogue" in str(reply)
+                # restated (lead ruling, 0.5.1): catalogue.py:203 wraps only result as public instructions.
+                assert set(reply) == {"result"}
+                # restated (lead ruling, 0.5.1): catalogue.py:198-203 returns a list in its public object.
+                assert type(reply["result"]) is list
+                # restated (lead ruling, 0.5.1): the public catalogue contains no refusal state.
+                assert "completion_state" not in reply
+                # restated (lead ruling, 0.5.1): catalogue.py:188-189 reveals no extension-specific repair action.
+                assert "repair" not in reply
+                # restated (lead ruling, 0.5.1): catalogue.py:188-189 reveals no omission or private catalogue source.
+                assert "component_catalogue" not in str(reply)
                 assert marker not in str(result)
                 builtins = reply["result"]
                 if name == "g6_components":

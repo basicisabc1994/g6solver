@@ -81,12 +81,11 @@ def test_every_reply_and_report_text_field_matches_frozen_renderer(tmp_path, mon
     monkeypatch.setattr(patch_review, '_one_line', old_guidance._one_line)
     monkeypatch.setattr(patch_report, 'render', old_report.render)
     frozen = original(*args, **kwargs)
-    # LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line (the recorded run gives no loading record) now
-    # comes from scope.selection_audit, which the planted unknowns above no longer replace, so it stays in the ledger.
+    # The live review audit is call-scoped; this replay follows its reset and replaces unknowns above.
+    # restated (lead ruling, 0.5.1): patch_report.py:746-749 sees no audit in this replay and only the planted unknown.
     selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                 "safety ceiling 10000 files to bound process overhead):\n"
-                "- `test_calc.py (imports distance 1, names)`\n"
-                "- `test_calc.py: changed-code loading unknown; not counted`")
+                "- `test_calc.py (imports distance 1, names)`")
     assert reply['assessment']['report'].endswith(selected)
     reply['assessment']['report'] = reply['assessment']['report'].removesuffix(selected)
     reply['assessment']['report'] = _without_card(reply['assessment']['report'])
