@@ -26,5 +26,27 @@ g6_invoke("grounding", "coverage", {"text": "The limit is 42 units.", "sources":
 ```
 
 `sources` maps names to supplied text. These lexical checks do not establish factual truth.
+Grounding over MCP stays lexical: `g6_invoke("grounding", "check_claim", params_json)` adds an advisory `model_reading` beside the unchanged lexical status only when the host supplies a model caller; `G6_GROUNDING_ENGINE=lexical` turns reading off.
+Bundled `langextract-usage` is Google's guide to the `langextract` library; G6's extraction guidance is in `g6-ctx-langextract`.
 
 For facts and rules, [read engine selection and sessions](rules.md).
+
+## Tool families
+
+The server lists its tools by family, with short descriptions: `g6_describe("<family>")` lists a family's members and
+`g6_describe("<tool>")` gives a tool's full guidance.
+
+```text
+discover: Find the next call.
+engineering: Plan and build changes.
+review: Check patches before completion.
+consent: Manage sharing consent.
+retrieval: Retrieve cited passages.
+compose: Connect typed operations.
+logic: Reason over rules and abstractions.
+fit: Evaluate and improve applications.
+learn: Learn from failures and curate methods.
+workflow: Review records and feedback.
+media: Process audio, images and video.
+automation: Connect agents, integrations and devices.
+```

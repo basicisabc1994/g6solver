@@ -23,6 +23,9 @@ For a Python task, work in this order (each step in full: `lifecycle.md`).
    What it proposes runs as your proposed checks do, never passes a requirement, and gives at most insufficient evidence.
 6. **Repair.** Fix what G6 reproduced, add each reproduction as a stated check, and review again. Stop after 3
    rounds, when a round changes nothing, or when the report says only the person can decide.
+   Where it is unclear whether the patch or the old test is wrong, call `g6_select` with phase diagnose and the
+   review reply as last_outcome: fill its proposed check from the task, with competing explanations predicting
+   different results, then read which explanation the result is consistent with before repairing.
    When a G6 reply carries repair, follow its step; if by is person, tell the person and stop.
 7. **Honesty.** Never call a patch `verified`, and never merge for the person. The result rests on your own tests:
    do not rewrite them to change it. The report's not-established list is the to-do list.
