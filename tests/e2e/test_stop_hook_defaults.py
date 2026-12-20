@@ -10,12 +10,30 @@ from g6.core import cloud_consent as cloud, keys
 from g6.core.llm import LLMError
 from g6.harness import completion_hook as hook, completion_loop as loop
 from g6.harness import completion_defaults as defaults
+from g6.harness.verification_proposer import _INTENT_SYSTEM as INTENT
 from g6.mcp.cloud_consent import request_grant
 from tests.host_stand_in import stand_in_hosts
 from tests.harness.test_completion_loop import FIXED, TASK, TREE, PROBE, Runs as RecordedRuns, CASES, PASSING
 from tests.harness.test_completion_loop import world as _repo_world
 
 world = _repo_world  # shared offline repository fixture, also discovered by pytest
+
+
+# restated (lead ruling, 0.5.1): owner decision P1 lets the prompt hook make its one intent model call while scouts
+# are off and nothing is granted, so a review call is told apart from that request as well as from scout requests.
+def intent(system):
+    """The prompt's intent request (its system text, then the structured-output instructions)."""
+    return system.startswith(INTENT)
+
+
+def reviews(calls):
+    """The calls that are neither a scout request nor the prompt's intent request: the critic's reviews."""
+    return [system for system, _ in calls if "G6_SCOUT_JSON" not in system and not intent(system)]
+
+
+def only_intent(calls):
+    """Exactly one model call so far, and it is the prompt's intent request."""
+    return len(calls) == 1 and intent(calls[0][0])
 
 
 class Runs(RecordedRuns):
@@ -91,21 +109,24 @@ def test_unenrolled_scouts_stay_off_while_critic_needs_one_dialog(stop_world, mo
     stop_world.edit()
     before = json.dumps(stop_world.stop())
     assert "Scouts are off" in before and "G6_LLM_PROVIDER=claude_code" in before
-    assert "one-time" in before and stop_world.calls == [] and stop_world.dialogs == []
+    # restated (lead ruling, 0.5.1): before the grant the only model call is the prompt's one intent request.
+    assert "one-time" in before and only_intent(stop_world.calls) and stop_world.dialogs == []
     assert stop_world.grant("openai:codex")[0]["status"] == "granted"
     # Resume this same scout-off run before testing fresh sessions below.
     assert stop_world.stop().get("decision") != "block"
-    assert any("G6_SCOUT_JSON" not in system for system, _ in stop_world.calls)
+    assert reviews(stop_world.calls)
     for n in range(2):
         stop_world.event.update(session_id=f"unenrolled-{n}", prompt=f"{TASK}\nCritic only {n}")
         stop_world.prompt()
         start = len(stop_world.calls)
         stop_world.edit(FIXED + f"# critic only {n}\n")
         assert stop_world.stop().get("decision") != "block"
-        assert any("G6_SCOUT_JSON" not in system for system, _ in stop_world.calls[start:])
+        assert reviews(stop_world.calls[start:])
         assert stop_world.grant("openai:codex")[0]["status"] == "granted"
     assert not any("G6_SCOUT_JSON" in system for system, _ in stop_world.calls)
-    assert {row["provider"] for row in cloud.disclosures()} == {"openai:codex"}
+    # restated (lead ruling, 0.5.1): the prompts' intent requests go to the calling client's own provider; with no
+    # scout call above, the only other disclosure is the granted critic's.
+    assert {row["provider"] for row in cloud.disclosures()} == {"openai:codex", "anthropic:claude_code"}
     assert len(stop_world.dialogs) == 1 and stop_world.settings == {}
 
 
@@ -126,7 +147,7 @@ def test_other_provider_waits_for_dialog_grant_and_no_withdraws(stop_world, monk
         assert named in question
     stop_world.edit(FIXED + "# granted\n")
     stop_world.stop()
-    assert any("G6_SCOUT_JSON" not in system for system, _ in stop_world.calls)
+    assert reviews(stop_world.calls)
     # A no for ANY source withdraws the continuing-review grant too.
     class No:
         async def elicit_form(self, **kwargs):
@@ -146,7 +167,10 @@ def test_other_provider_waits_for_dialog_grant_and_no_withdraws(stop_world, monk
         stop_world.prompt()
         stop_world.edit(FIXED + f"# after no {n}\n")
         stop_world.stop()
-    assert all("G6_SCOUT_JSON" in s for s, _ in stop_world.calls[before:])
+    # restated (lead ruling, 0.5.1): each new prompt may make its one intent request; no review call follows the no.
+    assert all("G6_SCOUT_JSON" in s or intent(s) for s, _ in stop_world.calls[before:])
+    assert not reviews(stop_world.calls[before:])
+    assert sum(intent(s) for s, _ in stop_world.calls[before:]) <= 3
     assert len(stop_world.dialogs) == 2
 
 
@@ -257,13 +281,14 @@ def test_critic_defect_blocks_after_unenrolled_stop_and_grant(stop_world, monkey
     stop_world.prompt()
     stop_world.edit()
     assert stop_world.stop().get("decision") != "block"
-    assert stop_world.calls == [] and stop_world.settings == {}
+    # restated (lead ruling, 0.5.1): before the grant the only model call is the prompt's one intent request.
+    assert only_intent(stop_world.calls) and stop_world.settings == {}
     assert stop_world.grant("openai:codex")[0]["status"] == "granted"
     stop_world.critic_mode = "defect"
     stop_world.edit(FIXED + "# granted critic defect\n")
     result = stop_world.stop()
     assert result.get("decision") == "block" and "double fails" in result["reason"]
-    assert any("G6_SCOUT_JSON" not in system for system, _ in stop_world.calls)
+    assert reviews(stop_world.calls)
     assert not any("G6_SCOUT_JSON" in system for system, _ in stop_world.calls)
     assert len(stop_world.dialogs) == 1 and stop_world.settings == {}
 
