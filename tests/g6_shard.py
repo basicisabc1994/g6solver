@@ -13,6 +13,20 @@ import zlib
 import pytest
 
 
+# Triage 0.5.1: spread the known slow files across the eight jobs rather than
+# leaving three admission matrices together. Other files retain their stable hash.
+SLOW_SHARDS = {
+    'tests/core/cfufu2r3/test_roots.py': 1,  # 45-50 minutes
+    'tests/harness/test_completion_loop.py': 2,  # 23 minutes
+    'tests/core/test_consent_followup.py': 3,  # 21 minutes
+    'tests/distill/test_fu3_containment.py': 4,  # >15 minutes
+    'tests/distill/test_repair1_authority.py': 5,  # >15 minutes
+    'tests/distill/test_repair3_crash_atomicity.py': 6,  # >15 minutes
+    'tests/skills/test_skill_install_crash_inventory.py': 7,  # >15 minutes
+    'tests/site/test_components_page.py': 8,  # site job; 18 minutes locally
+}
+
+
 def pytest_addoption(parser):
     parser.addoption('--g6-shard', default=None, metavar='K/N',
                      help='run only shard K of N: the tests in the files whose path hashes to K-1 modulo N')
@@ -20,6 +34,8 @@ def pytest_addoption(parser):
 
 def shard_of(name: str, shards: int) -> int:
     """The 1-based shard a test file belongs to, from its path relative to the root with / separators."""
+    if shards == 8 and name in SLOW_SHARDS:
+        return SLOW_SHARDS[name]
     return zlib.crc32(name.encode('utf-8')) % shards + 1
 
 

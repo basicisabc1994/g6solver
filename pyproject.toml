@@ -126,7 +126,7 @@ agents-autogen = ["autogen-agentchat>=0.7.5,<0.8", "autogen-core>=0.7.5,<0.8"]
 agents-smolagents = ["smolagents>=1.26,<2"]
 # The website in web/ (built to static files); not part of the library, so not part of "all".
 site = ["django>=5.1,<6", "markdown>=3.5"]
-dev =["pytest>=8", "ruff>=0.6", "import-linter>=2.1"]
+dev =["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.6", "import-linter>=2.1"]
 all = ["g6[mcp,abstraction,anthropic,formal,optim,cas,db,image,procedural,audio]"]
 
 [project.scripts]

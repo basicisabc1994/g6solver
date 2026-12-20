@@ -32,9 +32,10 @@ foreach ($g in $groups) {
     $n++
     "== group $n : $($g -join ' ')" | Add-Content $Log
     $only = @(); if ($Shard) { $only = @("-p", "tests.g6_shard", "--g6-shard", $Shard) }
-    $out = @(& $Python -m pytest -q -p no:cacheprovider @only @g 2>&1 | ForEach-Object { "$_" })
+    & $Python -u -m pytest -vv --timeout=900 --timeout-method=thread --durations=50 -p no:cacheprovider @only @g 2>&1 |
+        ForEach-Object { "$_" } | Tee-Object -FilePath "$Log.group$n.txt"
     $code = $LASTEXITCODE
-    $out | Set-Content -Encoding utf8 "$Log.group$n.txt"   # the group's whole output, tracebacks included
+    $out = @(Get-Content "$Log.group$n.txt")
     @($out | Where-Object { $_ -match '^(FAILED|ERROR) ' }) + @($out | Select-Object -Last 1) | Add-Content $Log
     "group $n exit $code" | Add-Content $Log
     if ($code -ne 0) { $failed++ }
