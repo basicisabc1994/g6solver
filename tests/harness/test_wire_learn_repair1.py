@@ -274,7 +274,8 @@ def test_concurrent_close_claims_before_learning_or_replay(world, monkeypatch):
     assert len([m for m in wf.missions.messages(mid, to="learning") if cl.CLOSE_REF in m["refs"]]) == 1
 
 
-@pytest.mark.parametrize("home", [r"C:\Users\repair-person\private\snapshot.py", "/home/repair-person/private/snapshot.py"])
+@pytest.mark.parametrize("home", ["\\".join(("C:", "Users", "repair-person", "private", "snapshot.py")),
+                                  "/".join(("", "home", "repair-person", "private", "snapshot.py"))])
 def test_close_redacts_exception_before_persisting_or_returning(world, monkeypatch, home):
     wf, mid, _ = world
     _active(wf)

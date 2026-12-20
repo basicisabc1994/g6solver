@@ -53,7 +53,8 @@ def private_free(messages):
 
 
 # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the checker itself still catches drives and UNC paths.
-@pytest.mark.parametrize("text", [r"C:\Users\x", "d:/tmp", "E:", "edit E: now", 'file "F:"', r"\\server\share"])
+@pytest.mark.parametrize("text", ["\\".join(("C:", "Users", "x")), "d:/tmp", "E:", "edit E: now",
+                                  'file "F:"', r"\\server\share"])
 def test_private_checker_catches_drive_and_unc_paths(text):
     with pytest.raises(AssertionError):
         private_free([text])

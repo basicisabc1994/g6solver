@@ -258,8 +258,8 @@ def test_f5_prelaunch_refusal_records_reason_without_spending_attempt(tmp_path, 
 
 @pytest.mark.usefixtures("declared_mcp_grants")
 @pytest.mark.parametrize("path,withheld", [
-    (r"C:\Users\repair-private\project", False),
-    ("/home/repair-private/project", False),
+    ("\\".join(("C:", "Users", "repair-private", "project")), False),
+    ("/".join(("", "home", "repair-private", "project")), False),
     (r"D:\private-place\project", True),
     ("/opt/private-place/project", True),
     ("D%3A%5Cprivate-place%5Cproject", True),

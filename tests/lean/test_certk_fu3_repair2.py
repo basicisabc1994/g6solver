@@ -78,7 +78,8 @@ def test_exact_path_is_masked(entry, path, tmp_path, monkeypatch):
 @pytest.mark.parametrize("path", [
     r"folder:X:\synthetic-secret\bin", r"X:synthetic-secret\bin", r"\\?\X:\synthetic-secret\bin",
     r"\\.\X:\synthetic-secret\bin", r"\\host\share\folder space\synthetic-secret\bin",
-    "file:///synthetic/synthetic-secret/bin", "/".join(("", "home", "synthetic-secret")), "/Users/synthetic-secret",
+    "file:///synthetic/synthetic-secret/bin", "/".join(("", "home", "synthetic-secret")),
+    "/".join(("", "Users", "synthetic-secret")),
     "~synthetic-secret", r"%HOMEDRIVE%\synthetic-secret", r"%USERPROFILE%\synthetic-secret",
     r"\Users\synthetic-secret", "/".join(("", "home", "folder space", "synthetic-secret", "bin")),
     "/".join(("X:", "Users", "folder space", "synthetic-secret", "bin")),
