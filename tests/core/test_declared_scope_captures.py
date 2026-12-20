@@ -74,6 +74,10 @@ def test_each_declared_tool_path_captures_retained_content(tmp_path, monkeypatch
     monkeypatch.setattr(mission, 'refused', lambda: None)
     monkeypatch.setattr(improve, 'refused', lambda: None)
     monkeypatch.setattr(mission, 'execution', lambda *a: {'name': 'fixture', 'lines': [], 'question': planted})
+    # restated (lead ruling, 0.5.1): submit's 0.5.0 preflight (repository check and patch grant terms) is stood in
+    # for as create's is, so the call reaches the declared scopes' capture at the dialog and reply boundaries.
+    monkeypatch.setattr(mission, 'submission_execution',
+                        lambda *a: {'mission_id': 'mission', 'lines': ['fixture'], 'question': planted})
     monkeypatch.setattr(mission, 'asked', lambda *a: ([], 'digest', planted))
     monkeypatch.setattr(improve, 'asked', lambda *a: (tmp_path, planted, 'digest'))
     import g6.mcp

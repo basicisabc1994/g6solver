@@ -299,6 +299,8 @@ def submission_execution(mission_id: str, repo: str) -> dict:
     """Preflight submit's grant without running code or using an attempt; only wire args select the mission."""
     def work() -> dict:
         wf = api.bind()
+        if wf.runtime.confirmation_pending(mission_id):
+            return blocked_reply(UNCONFIRMED)
         terms = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)["terms"]
         if coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"], mission_id=mission_id):
             return {"mission_id": mission_id}

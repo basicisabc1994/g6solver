@@ -139,7 +139,8 @@ class Rig:
 
     def submit(self, mission_id: str, repo: Path | None = None) -> dict:
         async def flow():
-            async with Client(self.server) as client:
+            # restated (lead ruling, 0.5.1): confirmed submissions accept the exact execution grant.
+            async with self.client() as client:
                 return await finished(client, data(await client.call_tool("g6_mission_submit", {
                     "mission_id": mission_id, "repo": str(repo or self.repo)})))
 
