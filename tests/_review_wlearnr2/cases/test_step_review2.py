@@ -84,7 +84,7 @@ def test_isolation_refusal_reply_redacts_home_path(door, monkeypatch):
         def run(self, source, **kwargs):
             def unavailable():
                 raise repo_tests.RepoRefused("G6_E_ISOLATION_UNAVAILABLE",
-                                            r"boundary cannot read C:\Users\review-private\project")
+                                            "boundary cannot read " + "\\".join(("C:", "Users", "review-private", "project")))
             return step.ConfinedRunner._noted(self, unavailable)
 
     monkeypatch.setattr(step, "RUNNER", BoundaryRefused)

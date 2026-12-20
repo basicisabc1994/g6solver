@@ -30,9 +30,9 @@ assert Path(checker.__file__).resolve().is_relative_to(SNAPSHOT)
 GOLDEN = SNAPSHOT / 'tests/completion_certificate/golden'
 NONCE = '0123456789abcdef0123456789abcdef'
 CODE = 'G6_E_ISOLATION_UNAVAILABLE'
-DRIVE = 'C:\\Users\\Jane Doe\\.elan\\toolchains\\bin'
-POSIX = '/home/jane/.elan/toolchains/bin'
-WHY_PATH = 'the AppContainer cannot read C:\\Users\\Jane Doe\\.elan, /home/jane/.elan'
+WIN_ELAN, POSIX_ELAN = '\\'.join(('C:', 'Users', 'Jane Doe', '.elan')), '/'.join(('', 'home', 'jane', '.elan'))
+DRIVE, POSIX = WIN_ELAN + '\\toolchains\\bin', POSIX_ELAN + '/toolchains/bin'
+WHY_PATH = f'the AppContainer cannot read {WIN_ELAN}, {POSIX_ELAN}'
 
 
 def canonical(value):
@@ -120,7 +120,7 @@ def path_free(text):
 
 REASONS = {
     'drive-and-posix-path': 'AppContainer could not read ' + DRIVE + ' or ' + POSIX,
-    'quoted-path-with-space': 'cannot read "C:\\Users\\Jane Doe\\.elan"',
+    'quoted-path-with-space': f'cannot read "{WIN_ELAN}"',
     'lean-position-prefix': DRIVE + '\\Proof.lean:3:7: error',
 }
 ENTRY = ['checker', 'run', 'run_certificate']

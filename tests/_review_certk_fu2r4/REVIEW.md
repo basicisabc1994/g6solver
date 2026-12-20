@@ -12,7 +12,7 @@ Review nodes: 37. On 8f9d5691, 15 fail and 22 pass. On 2e8ff5e1, 22 fail and 15 
 
 **F1 (MUST-CLOSE, claim 3, new). A present `non_path_reason` carries paths unmasked at all three entry points.**
 - Nodes: `test_present_reason_cannot_smuggle_a_path[drive-and-posix-path | quoted-path-with-space | lean-position-prefix - checker | run | run_certificate]` (9 nodes).
-- Failure: test_review.py:111 `path_free`, e.g. `('Jane', '... Lean was not run. AppContainer could not read C:\\Users\\Jane Doe\\.elan\\... or /home/jane/...')`.
+- Failure: test_review.py:111 `path_free`, e.g. `('Jane', '... Lean was not run. AppContainer could not read <drive>:\\Users\\Jane Doe\\.elan\\... or /home/<name>/...')`.
 - Cause: runner.py:59-62 puts the reason in verbatim. trusted.py:95 then calls `format_detail(..., mask_paths=False)`, which also turns off the `file:line:column` strip (trusted.py:79). The doc (completion_certificate_format.md:255, "preserved without path masking") states this on purpose, so it contradicts claim 3.
 - 2e8ff5e1: passes, because the base never reads the field.
 
@@ -25,7 +25,7 @@ Review nodes: 37. On 8f9d5691, 15 fail and 22 pass. On 2e8ff5e1, 22 fail and 15 
 
 **F3 (LIMIT, (a), new). If `non_path_reason` raises, the error code is dropped.**
 - Nodes: `test_raising_reason_attribute_keeps_the_code[checker | run | run_certificate]`.
-- Failure: `ValueError: backend probe failed at C:\Users\Jane Doe\...` raised from runner.py:76.
+- Failure: `ValueError: backend probe failed at <drive>:\Users\Jane Doe\...` raised from runner.py:76.
 - Cause: `getattr(plan, "non_path_reason", None)` catches only AttributeError. The checker has no catch for it. In check_proof, `labelled()` turns it into G6_E_ENGINE_ERROR with the exception text, path included.
 - The bound frozen-dataclass Plan cannot raise here, so this is contrived.
 - 2e8ff5e1: fails too, for a different reason: the base leaks Plan.why.

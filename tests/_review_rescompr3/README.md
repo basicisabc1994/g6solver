@@ -114,7 +114,7 @@ test_oversize_home_path_is_sanitized[mcp]
 
 An ordinary file at `$G6_HOME/research/scratch` now correctly produces
 `G6_E_RESEARCH_INPUT_INVALID` and remains unchanged, but the reason includes
-`[WinError 183] ... 'C:\Users\...\home\research\scratch'`. Both outer and inner
+`[WinError 183] ... '<drive>:\Users\...\home\research\scratch'`. Both outer and inner
 warning messages/why fields retain it, as do repeated envelope reason fields.
 No caller supplied this scratch pathname as an op parameter. Test line **196**
 fails on the full G6_HOME prefix after normalizing Windows repr/JSON escaping;

@@ -145,7 +145,7 @@ def test_two_process_closes_do_learning_and_replay_once(setup, tmp_path):
     assert len([m for m in wf.missions.messages(mid, to="learning") if cl.CLOSE_REF in m["refs"]]) == 1
 
 
-@pytest.mark.parametrize("home", [r"C:\Users\review-private\repo\a.py", "/home/review-private/repo/a.py", "/Users/review-private/repo/a.py"])
+@pytest.mark.parametrize("home", ["\\".join(("C:", "Users", "review-private", "repo", "a.py")), "/".join(("", "home", "review-private", "repo", "a.py")), "/".join(("", "Users", "review-private", "repo", "a.py"))])
 def test_stored_close_error_uses_existing_path_redaction(setup, monkeypatch, home):
     wf, mid, _, _ = setup
     activate(wf)

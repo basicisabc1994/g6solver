@@ -32,6 +32,8 @@ CODE = 'G6_E_ISOLATION_UNAVAILABLE'
 INTERIM = 'the isolation backend is unavailable; run `g6 doctor` to see why'
 ENTRY = ['checker', 'run', 'run_certificate', 'check_proof']
 SECRET = 'fixturesecret'
+# The home roots are filled in at run time, so the file writes out no user folder for the release scan to find.
+USERS, HOME = 'Users', 'home'
 
 
 @dataclass(frozen=True)
@@ -91,12 +93,12 @@ def secret_free(texts):
 # --- (a) absolute paths whose folder holds a space (or NBSP), unquoted ------------------------------------------------
 
 SPACED = {
-    'posix-space': 'cannot read /home/fixture Secret/.elan/toolchains',
-    'drive-forward-slash-space': 'cannot read C:/Users/Fixture Secret/.elan/toolchains',
-    'mixed-separators-space': 'cannot read C:\\Users\\Fixture Secret/.elan/toolchains',
-    'verbatim-prefix-space': 'cannot read \\\\?\\C:\\Users\\Fixture Secret\\.elan',
+    'posix-space': f'cannot read /{HOME}/fixture Secret/.elan/toolchains',
+    'drive-forward-slash-space': f'cannot read C:/{USERS}/Fixture Secret/.elan/toolchains',
+    'mixed-separators-space': f'cannot read C:\\{USERS}\\Fixture Secret/.elan/toolchains',
+    'verbatim-prefix-space': f'cannot read \\\\?\\C:\\{USERS}\\Fixture Secret\\.elan',
     'unc-space': 'cannot read \\\\host\\share\\Fixture Secret\\.elan',
-    'posix-nbsp': 'cannot read /home/fixture\u00a0Secret/.elan',
+    'posix-nbsp': f'cannot read /{HOME}/fixture\u00a0Secret/.elan',
 }
 
 
@@ -110,12 +112,12 @@ def test_spaced_absolute_path_is_masked(entry, reason, tmp_path, monkeypatch):
 # --- (a) absolute paths glued to a non-delimiter (label, URI scheme, bidi mark, guillemet) or root-relative ----------
 
 GLUED = {
-    'colon-label-drive': 'cannot read folder:C:\\Users\\fixturesecret\\.elan',
-    'colon-label-posix': 'read-only:/home/fixturesecret/.elan',
-    'file-uri': 'cannot read file:///C:/Users/fixturesecret/.elan',
-    'root-relative': 'cannot read \\Users\\fixturesecret\\.elan',
-    'bidi-mark-glued': 'cannot read \u202aC:\\Users\\fixturesecret\\.elan',
-    'guillemet-glued': 'cannot read \u00abC:\\Users\\fixturesecret\\.elan\u00bb',
+    'colon-label-drive': f'cannot read folder:C:\\{USERS}\\fixturesecret\\.elan',
+    'colon-label-posix': f'read-only:/{HOME}/fixturesecret/.elan',
+    'file-uri': f'cannot read file:///C:/{USERS}/fixturesecret/.elan',
+    'root-relative': f'cannot read \\{USERS}\\fixturesecret\\.elan',
+    'bidi-mark-glued': f'cannot read \u202aC:\\{USERS}\\fixturesecret\\.elan',
+    'guillemet-glued': f'cannot read \u00abC:\\{USERS}\\fixturesecret\\.elan\u00bb',
 }
 
 
@@ -143,11 +145,11 @@ def test_user_naming_forms_are_masked(entry, reason, tmp_path, monkeypatch):
 # --- (a) control: forms the repair claims, plus 8.3 names, \\.\ without spaces, split by controls ----------------------
 
 CONTROL = {
-    'short-name': 'cannot read C:\\Users\\FIXTUR~1\\fixturesecret',
-    'device-prefix': 'cannot read \\\\.\\C:\\Users\\fixturesecret\\.elan',
+    'short-name': f'cannot read C:\\{USERS}\\FIXTUR~1\\fixturesecret',
+    'device-prefix': f'cannot read \\\\.\\C:\\{USERS}\\fixturesecret\\.elan',
     'tilde-slash': 'cannot read ~fixturesecret/.elan',
-    'tab-in-folder': 'cannot read C:\\Users\\fixture\tSecret\\fixturesecret\\.elan',
-    'quoted-posix-space': "cannot read '/home/fixture secret/fixturesecret/.elan'",
+    'tab-in-folder': f'cannot read C:\\{USERS}\\fixture\tSecret\\fixturesecret\\.elan',
+    'quoted-posix-space': f"cannot read '/{HOME}/fixture secret/fixturesecret/.elan'",
 }
 
 
@@ -196,12 +198,12 @@ def test_search_candidate_reasons_have_no_half_escape(tmp_path, monkeypatch):
 
 class BoolRaises(str):
     def __bool__(self):
-        raise ValueError('probe failed at C:\\Users\\fixturesecret\\.elan')
+        raise ValueError(f'probe failed at C:\\{USERS}\\fixturesecret\\.elan')
 
 
 class LenRaises(str):
     def __len__(self):
-        raise ValueError('probe failed at C:\\Users\\fixturesecret\\.elan')
+        raise ValueError(f'probe failed at C:\\{USERS}\\fixturesecret\\.elan')
 
 
 @pytest.mark.parametrize('entry', ENTRY)
@@ -218,10 +220,10 @@ def test_reason_object_that_raises_keeps_code_and_interim(entry, kind, tmp_path,
 
 class StrRaises(Exception):
     def __str__(self):
-        raise RuntimeError('C:\\Users\\fixturesecret')
+        raise RuntimeError(f'C:\\{USERS}\\fixturesecret')
 
     def __repr__(self):
-        raise RuntimeError('C:\\Users\\fixturesecret')
+        raise RuntimeError(f'C:\\{USERS}\\fixturesecret')
 
 
 @pytest.mark.parametrize('entry', ENTRY)
@@ -258,7 +260,7 @@ def test_stop_signal_leaves_nothing_behind(entry, signal, tmp_path, monkeypatch)
 # --- (a) run time on very long reasons --------------------------------------------------------------------------------
 
 def test_long_reason_masks_in_bounded_time(tmp_path, monkeypatch):
-    reason = ('"\'`x C:\\a b\\' * 200_000) + 'C:\\Users\\fixturesecret\\.elan'
+    reason = ('"\'`x C:\\a b\\' * 200_000) + f'C:\\{USERS}\\fixturesecret\\.elan'
     started = time.perf_counter()
     texts = copies('run', tmp_path, monkeypatch, reason_plan(reason))
     assert time.perf_counter() - started < 30

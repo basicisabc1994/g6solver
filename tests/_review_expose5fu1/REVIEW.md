@@ -35,7 +35,7 @@ NOT READY. The floor design holds: corruption comes first at the read, save and 
 
 **EX5R1-4: an OS-error reply carries the absolute spelling that the floor map holds.** Limit candidate.
 - Node: `test_reply_paths.py::test_os_error_reply_has_no_floor_spelling[save_state|load_state]`.
-- Failure: `"PermissionError: … 'c:\\users\\…\\bk\\backup.json.lock'"`.
+- Failure: `"PermissionError: … '<drive>:\\users\\…\\bk\\backup.json.lock'"`.
 - Cause: server.py:765 copies `str(exc)`.
 - 3c44af7d: fails. This is not floor data.
 

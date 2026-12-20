@@ -11,8 +11,8 @@ Review nodes: 108. On c5932e64, 64 fail and 44 pass. On 9f4ccaf5, 85 fail and 23
 ## 2. Findings
 
 **F1 (MUST-CLOSE, claim 1). The masker misses common absolute-path forms at every entry point (54 nodes).**
-- `test_spaced_absolute_path_is_masked[posix-space | drive-forward-slash-space | mixed-separators-space | verbatim-prefix-space | unc-space | posix-nbsp x 4 entries]` (24 nodes). Example failure: `... cannot read <path> fixturesecret/.elan/toolchains`. Only the backslash drive form handles spaces. For `/home/a b/..`, `C:/Users/A B/..`, `C:\Users\A B/..`, `\\?\C:\..\A B\..` and `\\host\share\A B\..`, everything after the first space leaks. NBSP is `\s`, so it splits the same way.
-- `test_glued_absolute_path_is_masked[colon-label-drive | colon-label-posix | file-uri | root-relative | bidi-mark-glued | guillemet-glued x 4]` (24 nodes). The whole path leaks, e.g. `cannot read folder:C:\\Users\\fixturesecret\\.elan`, `file:///C:/Users/...` or `\\Users\\...`. Cause: a non-delimiter character in front of the path (`:`, a scheme, U+202A or U+00AB) makes it one token, and that token is not absolute.
+- `test_spaced_absolute_path_is_masked[posix-space | drive-forward-slash-space | mixed-separators-space | verbatim-prefix-space | unc-space | posix-nbsp x 4 entries]` (24 nodes). Example failure: `... cannot read <path> fixturesecret/.elan/toolchains`. Only the backslash drive form handles spaces. For `/home/<a b>/..`, `<drive>:/Users/A B/..`, `<drive>:\Users\A B/..`, `\\?\C:\..\A B\..` and `\\host\share\A B\..`, everything after the first space leaks. NBSP is `\s`, so it splits the same way.
+- `test_glued_absolute_path_is_masked[colon-label-drive | colon-label-posix | file-uri | root-relative | bidi-mark-glued | guillemet-glued x 4]` (24 nodes). The whole path leaks, e.g. `cannot read folder:<drive>:\\Users\\fixturesecret\\.elan`, `file:///<drive>:/Users/...` or `\\Users\\...`. Cause: a non-delimiter character in front of the path (`:`, a scheme, U+202A or U+00AB) makes it one token, and that token is not absolute.
 - `test_user_naming_forms_are_masked[env-var-drive | drive-relative | tilde-user x run, checker]` (6 nodes): `%HOMEDRIVE%\Users\x`, `C:Users\x` and `~user`. This group is borderline (limit-eligible).
 - Cause: trusted.py:42-45 (`absolute()` accepts only PureWindowsPath-absolute, `/a/b` or `~/`) and trusted.py:57-59 (only the `[A-Za-z]:\\` alternative spans spaces, and it must start the token).
 - 9f4ccaf5: fails, because nothing was masked there.
@@ -29,7 +29,7 @@ Review nodes: 108. On c5932e64, 64 fail and 44 pass. On 9f4ccaf5, 85 fail and 23
 
 **F4 (limit, (c); same class as fu2r4 F3). A reason object whose truth test raises drops the code and leaks the exception text.**
 - Nodes: `test_reason_object_that_raises_keeps_code_and_interim[__bool__ | __len__ x 4]` (8 nodes).
-- Failures: `escaped the entry point: ValueError: probe failed at C:\Users\fixturesecret\.elan` (checker, run, run_certificate). check_proof gives `G6_E_LEAN_ENGINE_ERROR` with that text.
+- Failures: `escaped the entry point: ValueError: probe failed at <drive>:\Users\fixturesecret\.elan` (checker, run, run_certificate). check_proof gives `G6_E_LEAN_ENGINE_ERROR` with that text.
 - Cause: runner.py:61 `isinstance(...) and non_path_reason` runs outside the try at runner.py:79-82 (inside `IsolationRefusal.__init__`, runner.py:72). The checker catches only `Refusal`/`_Refused`.
 - 9f4ccaf5: fails.
 - Contrived: it needs a `str` subclass from the bound producer.

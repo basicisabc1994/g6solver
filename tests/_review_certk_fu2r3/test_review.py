@@ -118,7 +118,7 @@ VERSION = 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 8c9756b28d64dab0
 def lean_in(folder):
     """A stand-in `lean` that answers --version exactly as Lean 4.32.0 does; the run under test is refused before any
     other Lean process starts, so nothing else of it is used. A user whose Windows name has a space has Lean at
-    C:\\Users\\<First Last>\\.elan\\toolchains\\...\\bin\\lean.exe; this puts the program in such a folder."""
+    <drive>:\\Users\\<First Last>\\.elan\\toolchains\\...\\bin\\lean.exe; this puts the program in such a folder."""
     bin_folder = folder / '.elan' / 'toolchains' / 'leanprover--lean4---v4.32.0' / 'bin'
     bin_folder.mkdir(parents=True)
     program = bin_folder / 'lean.cmd'

@@ -107,7 +107,7 @@ F7 [P2, limit] MCP isolation-refusal replies still expose unredacted home paths 
   Node: S::test_isolation_refusal_reply_redacts_home_path
   Failure: test_step_review2.py:93; 'review-private' remains in json.dumps(reply).
   Cause: src/g6/algorithm_design/step.py:73 stores raw str(exc) and :170 interpolates it into the public reply.
-  Evidence: a boundary refusal naming C:\Users\review-private\project is copied into warning/degradation
+  Evidence: a boundary refusal naming <drive>:\Users\review-private\project is copied into warning/degradation
             fields of the actual MCP response. This error shape also occurs in the real backend availability
             refusal observed here. Close's new mask_paths call is not involved in this path.
   8cf1305c: fails identically. Classified as an additional pre-existing reply limit, not a failure of ruling 5's
