@@ -148,7 +148,7 @@ MCP, a reply with no state is a `qualified-draft`, and nothing is `verified` wit
 ### What is a component?
 A small package that does one job, such as `grounding` (check claims against sources) or `action_gating` (allow, ask
 a person, or block). Each works on its own and declares any other component it imports. There are 40 in the core
-harness, and 60 extensions are in the library, each in a family for one kind of work; the
+harness, and 55 extensions are in the library, each in a family for one kind of work; the
 [catalogue](components.md) is generated from the code. The two tables below list every one.
 
 ### Which components are in the core harness?
@@ -159,16 +159,16 @@ harness, and 60 extensions are in the library, each in a family for one kind of 
 | `action_gating` | Before an agent acts, decides whether it may go ahead, must ask a person first, or is blocked | MCP | `budget_check`, `budget_policy`, `budget_record` |
 | `action_logic` | Rules from research on how complex decisions fail: act in small steps, watch for early warnings, and change course when the evidence turns | MCP | none |
 | `algebra` | Does exact algebra and calculus for you, such as simplifying a formula, solving an equation, or finding a derivative, an integral or the inverse of a matrix, and checks each answer a second, independent way before handing it over | MCP | `sage_evaluate`, `sage_version` |
-| `algorithm_design` | Suggests textbook algorithms that fit the problem you describe, estimates what each would cost within your limits, and runs a fixed set of standard algorithms on your data, checking each answer a second way | MCP | none |
+| `algorithm_design` | Suggests textbook algorithms that fit the problem you describe, estimates what each would cost within your limits, and runs a fixed set of standard algorithms on your data, checking each answer a second way | MCP | `autonomous_step` |
 | `causal` | Works out from your diagram of what causes what whether data can show the effect of one thing on another and which variables to control for, then estimates the effect and tries to knock it down | MCP | none |
-| `cegis` | Fills the gaps in a code template, then hunts for an input that breaks it, and repeats until none is left in the range you set | MCP | `synthesize` |
+| `cegis` | Fills the gaps in a code template, then hunts for an input that breaks it, and repeats until none is left in the range you set | MCP | every op |
 | `coding_agent_gate` | Checks a coding agent's work before it acts and again before it says the job is done | MCP | none |
 | `cognitive_bridge` | Picks which kind of check a claim needs, such as rules, cause and effect, logic, a prediction or an optimisation, ranks the questions that best tell rival explanations apart, and gathers the results for a reviewer outside the agent to check | MCP | none |
 | `complexity` | Reads a Python package's source without running it, maps its modules, shared state and side effects, and lists everything a change could reach and what it must keep | MCP | none |
 | `context` | Packs just the files and notes a model call needs, within a size limit, each marked with where it came from | Python-only | — |
 | `csf` | Works out an upper limit on how likely an agent you describe is to reach an unsafe state, and checks rules it must always keep | Python-only | — |
 | `datalog` | Works out everything that follows from your facts and rules, such as who reports to whom or what a change can reach, and shows how each answer was derived | MCP | `assert_facts`, `reset` |
-| `debate` | Has named roles, such as a proposer and a critic, argue a question in turn, and reports how far they agree | Python-only | — |
+| `debate` | Has named roles, such as a proposer and a critic, argue a question in turn, and reports how far they agree | MCP | none |
 | `distill` | Keeps failure records, proposes methods from training cases, and admits library methods through a separate acceptance gate | Python-only | — |
 | `distillation` | Checks a small function that stands in for repeated model calls: it runs it in a bounded child process and tests it on new cases before anyone relies on it | Python-only | — |
 | `epistemic_integrity` | Grades the evidence behind each claim and holds back a high-stakes conclusion the evidence cannot carry | MCP | none |
@@ -180,20 +180,20 @@ harness, and 60 extensions are in the library, each in a family for one kind of 
 | `guards` | Flags a fixed list of English phrasings of prompt injection; a paraphrase passes | Python-only | — |
 | `intent_engine` | Writes down what a task must achieve, what counts as failure and what is out of scope, and lists what is still missing | Python-only | — |
 | `invariants` | Checks that every result's label matches the evidence attached to it | Python-only | — |
-| `lean` | Has Lean, a proof assistant, check a proof you wrote of a theorem you name, and confirms that it leaves no step unproved, assumes nothing beyond the standard rules and proves exactly the statement you give | MCP | `check_proof`, `lean_version`, `prove` |
+| `lean` | Has Lean, a proof assistant, check a proof you wrote of a theorem you name, and confirms that it leaves no step unproved, assumes nothing beyond the standard rules and proves exactly the statement you give | MCP | every op but `sketch` |
 | `learning` | Learns hints from an agent's failures, and keeps one only when side-by-side runs show it helps | Python-only | — |
 | `metaharness` | Tunes how G6 runs a task you repeat: it proposes changes, tests each one on cases it has not seen, and keeps one only when you approve | Python-only | — |
 | `model_checking` | Checks a system you describe as states and the steps between them, such as a protocol or a workflow: it finds a run of steps that breaks a rule or gets stuck, or shows the rule always holds | MCP | `sany_parse`, `tlc_check` |
 | `navigator` | Checks a plan of G6 calls against each component's rules before anything runs | Python-only | — |
 | `optimisation` | Finds the best plan within your limits, such as routes, schedules, assignments or a budget, and checks each answer before handing it over | MCP | none |
-| `prolog` | Runs a question against a Prolog program you give it, with SWI-Prolog on your computer, accepting only plain facts, rules and a short list of standard operations, and checks every answer a second time before handing it over; it is not a sandbox, so run programs you do not trust inside your own | MCP | `check_program`, `prove`, `query`, `swipl_version` |
+| `prolog` | Runs a question against a Prolog program you give it, with SWI-Prolog on your computer, accepting only plain facts, rules and a short list of standard operations, and checks every answer a second time before handing it over; it is not a sandbox, so run programs you do not trust inside your own | MCP | every op |
 | `reasoning` | Budgets, vote counting and side-by-side tests for multi-step reasoning, so a gain is measured, not assumed | Python-only | — |
 | `reliability_pipeline` | Takes a task in, checks it can be done, and names how it could fail before work starts | Python-only | — |
 | `safety_engine` | Hard limits for one run: a stop switch, allowed actions, and ceilings on steps, tool calls, files changed, time and cost; it also spots tests that were weakened | Python-only | — |
 | `self_maintenance` | Finds the stage of a measured workflow that limits it most and picks the next fix that raises it most within a token budget, without running anything | MCP | none |
 | `self_model` | Reads explicitly measured state with freshness limits and predicts action risks without executing actions or granting authority | Python-only | — |
 | `self_training` | Decides whether a proposed change to the harness may go live; safety rules and failed tests can only make that decision stricter | Python-only | — |
-| `solver` | Runs a goal through a fixed sequence of 15 problem-solving steps that you supply, and reports where it stopped | Python-only | — |
+| `solver` | Runs a goal through a fixed sequence of 15 problem-solving steps that you supply, and reports where it stopped | MCP | none |
 | `workforce` | Fixes what done means before a coding task starts, has a person confirm it, then checks the agent's change against it | MCP | `mission` |
 
 ### Which extensions are in the library?
@@ -203,7 +203,7 @@ scientific work (see the next answer).
 | Extension | Family | What it does | Over MCP | Ops refused over MCP | Certificate |
 |---|---|---|---|---|---|
 | `adapt_audio` | Media | Edit, level, clean and measure sound in WAV files, each result measured again and never clipped silently. | MCP | `transcode` | — |
-| `adapt_blender` | Media | Build, light, render and export 3D scenes with your Blender, each change read back and each render inspected. | MCP | every op but `session_new`, `session_delete` | — |
+| `adapt_blender` | Media | Build, light, render and export 3D scenes with your Blender, each change read back and each render inspected. | MCP | every op but `session_delete`, `session_new` | — |
 | `adapt_comfyui` | Media | Make and edit pictures on the ComfyUI server you run, each one fetched into G6's media folder and inspected. | MCP | every op | — |
 | `adapt_diagrams` | Media | Write checked Mermaid, DOT, PlantUML or ASCII diagrams, and draw DOT with Graphviz. | MCP | `render_dot` | — |
 | `adapt_ffmpeg` | Media | Convert, cut, join, resize, filter, subtitle and level video and sound with your ffmpeg, every result probed from disk before it is returned. | MCP | every op | — |
@@ -211,22 +211,19 @@ scientific work (see the next answer).
 | `adapt_image` | Media | Edit, convert and measure pictures, and generate them through the media family's backends, local first, each one inspected. | MCP | `generate`, `generate_paid` | — |
 | `adapt_synth` | Media | Make tones, notes, chords, scales, melodies, noise and drum patterns, each one measured against what was asked. | MCP | none | — |
 | `adapt_visualisation` | Media | Chart the rows you give, and show the file holds every row and only the values given. | MCP | none | — |
-| `adapt_voice` | Media | Speak text and transcribe speech, refusing a transcript that is empty or at an impossible speaking rate; a wrong one of a plausible length passes. | MCP | `speak`, `speak_paid`, `transcribe`, `voices` | — |
-| `adapt_automl` | Machine learning | Search estimators and settings within a budget, and score the choice on rows it held out. | MCP | none | [certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/g6/ml/adapt_automl/certificate/CERTIFICATE.md) |
-| `adapt_bayesian` | Machine learning | Exact Bayesian updates and checked posterior sampling: expose hidden uncertainty. | MCP | `sample_pymc` | [certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/g6/ml/adapt_bayesian/certificate/CERTIFICATE.md) |
+| `adapt_voice` | Media | Speak text and transcribe speech, refusing a transcript that is empty or at an impossible speaking rate; a wrong one of a plausible length passes. | MCP | every op but `engines` | — |
 | `adapt_pandas` | Machine learning | Read a table you give by one stated rule, and say where it mixes kinds, looks missing or repeats. | MCP | none | — |
 | `adapt_pytorch` | Machine learning | Train a small neural network on rows it holds out itself, seeded, and stopped on a broken loss. | MCP | `forget` | — |
-| `adapt_sklearn` | Machine learning | Fit and score a scikit-learn model on rows it holds out itself, after checking for leakage. | MCP | none | [certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/g6/ml/adapt_sklearn/certificate/CERTIFICATE.md) |
 | `agent_autogen` | Agent runtimes | Run an AutoGen team (round robin, selector or swarm) on the model you pass in, stopped at a message limit, every tool call decided by G6's gate. | MCP | `run_team` | — |
-| `agent_claude` | Agent runtimes | Hand a coding task to Anthropic's Claude Code, which you installed: read tools only unless you grant edits, never its shell or the web. | MCP | `available`, `run` | — |
-| `agent_codex` | Agent runtimes | Hand a coding task to OpenAI's Codex, the coding agent you installed: read-only unless you grant writes, in the folder you name, under a deadline. | MCP | `available`, `run` | — |
+| `agent_claude` | Agent runtimes | Hand a coding task to Anthropic's Claude Code, which you installed: read tools only unless you grant edits, never its shell or the web. | MCP | every op | — |
+| `agent_codex` | Agent runtimes | Hand a coding task to OpenAI's Codex, the coding agent you installed: read-only unless you grant writes, in the folder you name, under a deadline. | MCP | every op | — |
 | `agent_langgraph` | Agent runtimes | Run a LangGraph workflow that saves its state after every step, so a run that is stopped or crashes resumes where it was. | MCP | none | — |
 | `agent_nanoclaw` | Agent runtimes | A durable mailbox between agents: each reader pages through every message for it, and one it did not acknowledge comes back after a crash. | MCP | `delete_group` | — |
 | `agent_runtime` | Agent runtimes | Run any agent under one set of rules: declared tools and permissions, capped limits, G6's stop, and the action gate before each outward call. | MCP | none | — |
 | `agent_smolagents` | Agent runtimes | Run a smolagents tool-calling or code agent; its code runs in a separate, time-limited process with Python's network calls blocked. | MCP | `run` | — |
 | `ctx_colbert` | Knowledge and retrieval | Rank one call's passages by meaning, say which method ranked them, and refuse word matching when meaning is required. | MCP | none | — |
 | `ctx_contexthub` | Knowledge and retrieval | Keep a documentation registry you name, each document with when it was read and a time to live, and refuse a copy past it. | MCP | `sync` | — |
-| `ctx_elastic` | Knowledge and retrieval | Search the Elasticsearch you run over fields its mapping holds, so a query that cannot match is refused rather than answered with no hits. | MCP | `count`, `get_doc`, `mapping`, `search` | — |
+| `ctx_elastic` | Knowledge and retrieval | Search the Elasticsearch you run over fields its mapping holds, so a query that cannot match is refused rather than answered with no hits. | MCP | every op | — |
 | `ctx_search` | Knowledge and retrieval | Search the web through the SearXNG you run, or Brave when you approve it, and tell an engine that failed from one that found nothing. | MCP | `search` | — |
 | `knowledge_chunker` | Knowledge and retrieval | Cut a document into passages with exact offsets and ids bound to their source, and check a citation against it. | MCP | none | — |
 | `knowledge_converter` | Knowledge and retrieval | Turn PDFs, web pages, Markdown and text into a document that says what converted it and what could not be read. | MCP | none | — |
@@ -244,7 +241,7 @@ scientific work (see the next answer).
 | `align_prompt_library` | Workspaces | Keeps every version of a prompt, spec or test set by the SHA-256 of its content, so a result can cite the exact version it used. | MCP | `install_catalog`, `put`, `retire`, `rollback` | — |
 | `shared_workspace` | Workspaces | Lets several agents share one workspace folder without overwriting each other's work: the first write wins and a stale one is refused. | MCP | `write` | — |
 | `workspace_manager` | Workspaces | Gives each agent task its own workspace folder and checks every path as part of each read and write, so nothing lands outside it. | MCP | `backup`, `cleanup`, `restore`, `write` | — |
-| `adapt_django` | Code | Generate Django source without Django; check full projects in a separate, time-limited process, not a security boundary. | MCP | `run_checks`, `write_files` | — |
+| `adapt_django` | Code | Generate Django source without Django; check full projects in a separate, time-limited process, not a security boundary. | MCP | every op but `build` | — |
 | `adapt_healing` | Code | Repair a failing step of Python code, keeping a patch only if it passes held-back tests its proposer never saw. | MCP | `heal` | — |
 | `adapt_library_synthesizer` | Code | Draft Python from a paper spec and check independently supplied examples. | MCP | every op but `backend_capabilities` | — |
 | `adapt_webpage` | Code | Build web pages and design tokens; check syntax, declared contrast and optional overflow. | MCP | `run_checks`, `write_files` | — |
@@ -252,12 +249,10 @@ scientific work (see the next answer).
 | `design_governance` | Code | Check a codebase's structure for import cycles, layer breaches and pass-through wrappers, and which cycles a change introduced. | MCP | none | — |
 | `meta_programming` | Code | Rename and extract Python code through its syntax tree and scopes, each edit checked against the tree it should give, comments kept. | MCP | `run_tests` | — |
 | `swe_diagnostics` | Code | Show a coding agent an unfamiliar repository before it changes it: its layout, build, tests and files, and what a change touches. | MCP | `patch_check` | — |
-| `adapt_physical_ai` | Embodied and simulation | Check a robot's motion plan against its world and its own limits, segment by segment, before anything moves. | MCP | none | [certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/g6/embodied/adapt_physical_ai/certificate/CERTIFICATE.md) |
 | `cog_arch_actr` | Cognitive architectures | Rank an agent's memories by recency, frequency and context with ACT-R's equations, refusing a recall below the retrieval threshold. | MCP | none | — |
 | `cog_arch_aixi` | Cognitive architectures | Run a bounded MC-AIXI-CTW agent on a registered environment and judge it by its regret against a random policy on the same seed. | MCP | `run_episode` | — |
 | `cog_arch_gps` | Cognitive architectures | Plan a sequence of steps to a goal by means-ends analysis, every plan replayed against its operators before it is offered. | MCP | none | — |
 | `decision_making` | Cognitive architectures | Standard, seeded decision rules for what to try next and how many retries to allow, each answer with its working and the same on every run. | MCP | none | — |
-| `duty_of_care` | Professional workflows | Matches a fixed list of English crisis phrases; a paraphrase or another language passes. A match goes to a person. | MCP | none | [certificate](https://github.com/basicisabc1994/g6solver/blob/main/src/g6/jobs/duty_of_care/certificate/CERTIFICATE.md) |
 | `adapt_rq` | Integrations | Background JSON jobs on an operator-owned Redis queue, with registered functions and sensitive operations. | MCP | every op | — |
 | `database` | Integrations | Query and change a database the server's operator declares, reads on a connection that cannot write, changes dry-run first. | MCP | `execute` | — |
 | `hat_orchestrator` | Integrations | Coordinate declared team capabilities and claims; operator ranks never authorise real-world actions. | MCP | every op but `check_sync` | — |
@@ -293,7 +288,7 @@ All are implemented and tested. Three have been through a study registered befor
 checking, the action gate and the meta-harness (see [Research](research.md)). None has been studied in real use.
 
 ### Which components can I call over MCP?
-Every extension in the library can be called over MCP, as can 21 of the 40 core components; the other 19 are
+Every extension in the library can be called over MCP, as can 23 of the 40 core components; the other 17 are
 Python-only for now. The tables above say which. `workforce` has tools of its own, `g6_mission_create` and the others,
 and no op for `g6_invoke`.
 

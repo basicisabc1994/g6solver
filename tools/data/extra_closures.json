@@ -563,26 +563,28 @@
   "dev": {
    "closure": [
     "annotated-types==0.8.0",
-    "click==8.5.0",
-    "grimp==3.17",
-    "import-linter==2.15",
+    "click==8.5.1",
+    "grimp==3.21",
+    "import-linter==2.18",
     "iniconfig==2.3.1",
-    "markdown-it-py==4.2.0",
+    "markdown-it-py==4.4.0",
     "mdurl==0.1.2",
-    "packaging==26.3",
+    "packaging==26.4",
     "pluggy==1.7.0",
-    "pydantic==2.14.1",
-    "pydantic-core==2.50.1",
+    "pydantic==2.14.4",
+    "pydantic-core==2.50.5",
     "pygments==2.21.0",
-    "pytest==9.1.1",
-    "returns==0.29.0",
+    "pytest==9.2.0",
+    "pytest-timeout==2.4.0",
+    "returns==0.30.0",
     "rich==15.0.0",
-    "ruff==0.17.1",
+    "ruff==0.17.8",
     "typing-extensions==4.16.0",
-    "typing-inspection==0.4.4"
+    "typing-inspection==0.4.5"
    ],
    "requires": [
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "ruff>=0.6",
     "import-linter>=2.1"
    ]
@@ -1401,6 +1403,11 @@
    "license": "",
    "license_expression": "BSD-3-Clause"
   },
+  "click==8.5.1": {
+   "classifiers": [],
+   "license": "",
+   "license_expression": "BSD-3-Clause"
+  },
   "cloudpickle==3.1.2": {
    "classifiers": [
     "License :: OSI Approved :: BSD License"
@@ -1691,7 +1698,7 @@
    "license": "",
    "license_expression": "MIT AND PSF-2.0"
   },
-  "grimp==3.17": {
+  "grimp==3.21": {
    "classifiers": [
     "License :: OSI Approved :: BSD License"
    ],
@@ -1805,7 +1812,7 @@
    "license": "",
    "license_expression": "MIT"
   },
-  "import-linter==2.15": {
+  "import-linter==2.18": {
    "classifiers": [
     "License :: OSI Approved :: BSD License"
    ],
@@ -1976,6 +1983,13 @@
    "license_expression": ""
   },
   "markdown-it-py==4.2.0": {
+   "classifiers": [
+    "License :: OSI Approved :: MIT License"
+   ],
+   "license": "",
+   "license_expression": ""
+  },
+  "markdown-it-py==4.4.0": {
    "classifiers": [
     "License :: OSI Approved :: MIT License"
    ],
@@ -2285,6 +2299,11 @@
    "license": "",
    "license_expression": "Apache-2.0 OR BSD-2-Clause"
   },
+  "packaging==26.4": {
+   "classifiers": [],
+   "license": "",
+   "license_expression": "Apache-2.0 OR BSD-2-Clause"
+  },
   "pandas==3.0.6": {
    "classifiers": [
     "License :: OSI Approved :: BSD License"
@@ -2522,7 +2541,15 @@
    "license": "",
    "license_expression": "BSD-3-Clause"
   },
-  "pytest==9.1.1": {
+  "pytest-timeout==2.4.0": {
+   "classifiers": [
+    "License :: DFSG approved",
+    "License :: OSI Approved :: MIT License"
+   ],
+   "license": "MIT",
+   "license_expression": ""
+  },
+  "pytest==9.2.0": {
    "classifiers": [],
    "license": "",
    "license_expression": "MIT"
@@ -2650,7 +2677,7 @@
    "license": "",
    "license_expression": "BSD-2-Clause"
   },
-  "ruff==0.17.1": {
+  "ruff==0.17.8": {
    "classifiers": [],
    "license": "",
    "license_expression": "MIT"

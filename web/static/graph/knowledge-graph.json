@@ -5310,54 +5310,6 @@
       "complexity": "simple"
     },
     {
-      "id": "file:src/g6/action_gating/honesty.py",
-      "type": "file",
-      "name": "honesty.py",
-      "filePath": "src/g6/action_gating/honesty.py",
-      "summary": "Registers two honesty detectors for the action-gating block that flag metadata inheriting an unproven parent and simulated execution presented as real.",
-      "tags": [
-        "honesty-detector",
-        "failure-mode",
-        "validation",
-        "action-gating"
-      ],
-      "complexity": "moderate"
-    },
-    {
-      "id": "function:src/g6/action_gating/honesty.py:detect_alias_inherits_unproven_parent",
-      "type": "function",
-      "name": "detect_alias_inherits_unproven_parent",
-      "filePath": "src/g6/action_gating/honesty.py",
-      "lineRange": [
-        77,
-        81
-      ],
-      "summary": "Detector flagging block output whose metadata discloses a review-pending, unproven-parent inheritance.",
-      "tags": [
-        "honesty-detector",
-        "failure-mode",
-        "predicate"
-      ],
-      "complexity": "simple"
-    },
-    {
-      "id": "function:src/g6/action_gating/honesty.py:detect_simulated_presented_as_real",
-      "type": "function",
-      "name": "detect_simulated_presented_as_real",
-      "filePath": "src/g6/action_gating/honesty.py",
-      "lineRange": [
-        85,
-        91
-      ],
-      "summary": "Detector flagging output that reports a `verified` completion state while its execution result is only simulated.",
-      "tags": [
-        "honesty-detector",
-        "failure-mode",
-        "predicate"
-      ],
-      "complexity": "simple"
-    },
-    {
       "id": "file:src/g6/action_gating/mitigation.py",
       "type": "file",
       "name": "mitigation.py",
@@ -40559,37 +40511,6 @@
       "complexity": "moderate"
     },
     {
-      "id": "file:src/g6/epistemic_integrity/honesty.py",
-      "type": "file",
-      "name": "honesty.py",
-      "filePath": "src/g6/epistemic_integrity/honesty.py",
-      "summary": "Registered honesty detector adjudication_at_tests for epistemic_integrity: flags output where a claim has evidence grade E0 yet an unlabelled ALLOW disposition, the floor's own invariant being broken.",
-      "tags": [
-        "validation",
-        "detector",
-        "epistemics",
-        "self-consistency"
-      ],
-      "complexity": "simple"
-    },
-    {
-      "id": "function:src/g6/epistemic_integrity/honesty.py:detect_unsupported_claim_allowed",
-      "type": "function",
-      "name": "detect_unsupported_claim_allowed",
-      "filePath": "src/g6/epistemic_integrity/honesty.py",
-      "lineRange": [
-        37,
-        46
-      ],
-      "summary": "Returns true when any claim in the output pairs evidence_grade E0 with disposition ALLOW.",
-      "tags": [
-        "detector",
-        "validation",
-        "invariant"
-      ],
-      "complexity": "simple"
-    },
-    {
       "id": "file:src/g6/epistemic_integrity/markers.py",
       "type": "file",
       "name": "markers.py",
@@ -40878,19 +40799,6 @@
         "decomposition"
       ],
       "complexity": "moderate"
-    },
-    {
-      "id": "file:src/g6/goal_engine/goal_tree.py",
-      "type": "file",
-      "name": "goal_tree.py",
-      "filePath": "src/g6/goal_engine/goal_tree.py",
-      "summary": "Compatibility shim re-exporting GoalNode, GoalTree, ProposalResult and propose_goal_tree from decomposition.py.",
-      "tags": [
-        "barrel",
-        "compatibility",
-        "goal-engine"
-      ],
-      "complexity": "simple"
     },
     {
       "id": "file:src/g6/goal_engine/plan.py",
@@ -123237,34 +123145,6 @@
       "weight": 0.8
     },
     {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "function:src/g6/action_gating/honesty.py:detect_alias_inherits_unproven_parent",
-      "type": "contains",
-      "direction": "forward",
-      "weight": 1
-    },
-    {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "function:src/g6/action_gating/honesty.py:detect_alias_inherits_unproven_parent",
-      "type": "exports",
-      "direction": "forward",
-      "weight": 0.8
-    },
-    {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "function:src/g6/action_gating/honesty.py:detect_simulated_presented_as_real",
-      "type": "contains",
-      "direction": "forward",
-      "weight": 1
-    },
-    {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "function:src/g6/action_gating/honesty.py:detect_simulated_presented_as_real",
-      "type": "exports",
-      "direction": "forward",
-      "weight": 0.8
-    },
-    {
       "source": "file:src/g6/action_gating/mitigation.py",
       "target": "function:src/g6/action_gating/mitigation.py:mitigation_required",
       "type": "contains",
@@ -124574,13 +124454,6 @@
       "weight": 0.7
     },
     {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "file:src/g6/core/block_contract.py",
-      "type": "imports",
-      "direction": "forward",
-      "weight": 0.7
-    },
-    {
       "source": "file:src/g6/action_gating/mitigation.py",
       "target": "file:src/g6/action_gating/schema.py",
       "type": "imports",
@@ -125125,13 +124998,6 @@
       "type": "configures",
       "direction": "forward",
       "weight": 0.6
-    },
-    {
-      "source": "file:src/g6/action_gating/honesty.py",
-      "target": "file:src/g6/action_gating/action_gating_block.py",
-      "type": "related",
-      "direction": "forward",
-      "weight": 0.5
     },
     {
       "source": "file:src/g6/action_gating/user_model.py",
@@ -158356,20 +158222,6 @@
       "weight": 0.9
     },
     {
-      "source": "file:src/g6/epistemic_integrity/honesty.py",
-      "target": "function:src/g6/epistemic_integrity/honesty.py:detect_unsupported_claim_allowed",
-      "type": "contains",
-      "direction": "forward",
-      "weight": 1
-    },
-    {
-      "source": "file:src/g6/epistemic_integrity/honesty.py",
-      "target": "function:src/g6/epistemic_integrity/honesty.py:detect_unsupported_claim_allowed",
-      "type": "exports",
-      "direction": "forward",
-      "weight": 0.8
-    },
-    {
       "source": "file:src/g6/embodied/_motion/envelope.py",
       "target": "file:src/g6/core/reliability_envelope.py",
       "type": "imports",
@@ -158734,13 +158586,6 @@
       "weight": 0.7
     },
     {
-      "source": "file:src/g6/epistemic_integrity/honesty.py",
-      "target": "file:src/g6/core/block_contract.py",
-      "type": "imports",
-      "direction": "forward",
-      "weight": 0.7
-    },
-    {
       "source": "function:src/g6/embodied/_motion/grasp.py:grasp_margin",
       "target": "function:src/g6/embodied/_motion/envelope.py:refuse",
       "type": "calls",
@@ -159058,13 +158903,6 @@
     {
       "source": "file:src/g6/embodied/adapt_physical_ai/certificate/second_route.py",
       "target": "file:src/g6/embodied/adapt_physical_ai/certificate/adapter.py",
-      "type": "related",
-      "direction": "forward",
-      "weight": 0.5
-    },
-    {
-      "source": "file:src/g6/epistemic_integrity/honesty.py",
-      "target": "file:src/g6/epistemic_integrity/epistemic_integrity_block.py",
       "type": "related",
       "direction": "forward",
       "weight": 0.5
@@ -161333,13 +161171,6 @@
     {
       "source": "file:src/g6/goal_engine/decomposition.py",
       "target": "file:src/g6/goal_engine/schema.py",
-      "type": "imports",
-      "direction": "forward",
-      "weight": 0.7
-    },
-    {
-      "source": "file:src/g6/goal_engine/goal_tree.py",
-      "target": "file:src/g6/goal_engine/decomposition.py",
       "type": "imports",
       "direction": "forward",
       "weight": 0.7
@@ -234125,13 +233956,6 @@
     },
     {
       "source": "file:validation/worked_examples/run.py",
-      "target": "file:src/g6/goal_engine/goal_tree.py",
-      "type": "imports",
-      "direction": "forward",
-      "weight": 0.7
-    },
-    {
-      "source": "file:validation/worked_examples/run.py",
       "target": "file:src/g6/harness/patch_review.py",
       "type": "imports",
       "direction": "forward",
@@ -237709,7 +237533,6 @@
         "file:src/g6/goal_engine/codes.py",
         "file:src/g6/goal_engine/controls.py",
         "file:src/g6/goal_engine/decomposition.py",
-        "file:src/g6/goal_engine/goal_tree.py",
         "file:src/g6/goal_engine/plan.py",
         "file:src/g6/goal_engine/predicates.py",
         "file:src/g6/goal_engine/schema.py",
@@ -237765,7 +237588,6 @@
         "config:src/g6/action_gating/component_metadata.yaml",
         "file:src/g6/action_gating/decision_engine.py",
         "file:src/g6/action_gating/explain.py",
-        "file:src/g6/action_gating/honesty.py",
         "file:src/g6/action_gating/mitigation.py",
         "file:src/g6/action_gating/native_ops.py",
         "file:src/g6/action_gating/normalizer.py",
@@ -237810,7 +237632,6 @@
         "file:src/g6/epistemic_integrity/adjudicator.py",
         "config:src/g6/epistemic_integrity/component_metadata.yaml",
         "file:src/g6/epistemic_integrity/epistemic_integrity_block.py",
-        "file:src/g6/epistemic_integrity/honesty.py",
         "file:src/g6/epistemic_integrity/markers.py",
         "document:src/g6/epistemic_integrity/skill/SKILL.md",
         "file:src/g6/evidence/__init__.py",
