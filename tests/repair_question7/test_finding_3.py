@@ -1,5 +1,4 @@
 """Free-form proposed Python must not select G6's owned runner through literal text."""
-import subprocess
 import sys
 import time
 
@@ -23,11 +22,11 @@ def test_must_run():
     placed = vs.placements(root, [proposed])[proposed.id]
     commands = []
 
-    def execute(command, *, cwd, env, timeout_s, log, **kwargs):
+    from tests.repo_test_execution import execute as recorded_execute
+
+    def execute(command, **kwargs):
         commands.append(command)
-        child = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout_s)
-        log.write_bytes(child.stdout + child.stderr)
-        return child.returncode
+        return recorded_execute(command, **kwargs)
 
     monkeypatch.setattr(rt, '_bounded', execute)
     monkeypatch.setattr(confine, 'interpreter_paths', lambda python: ())

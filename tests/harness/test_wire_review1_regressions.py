@@ -8,6 +8,8 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from _pytest.junitxml import mangle_test_address
 
 from g6.harness import completion_loop as loop
+from tests.import_capture_fixtures import bound_counts
+
 from g6.workforce import repo_tests as rt
 
 
@@ -20,7 +22,7 @@ class MemoryXML:
         return BytesIO(self.data)
 
 
-def test_junit_collision_does_not_hide_an_own_assertion():
+def test_junit_collision_does_not_hide_an_own_assertion(tmp_path):
     root = Element("testsuites")
     suite = SubElement(root, "testsuite")
     records = {}
@@ -39,8 +41,8 @@ def test_junit_collision_does_not_hide_an_own_assertion():
         records[node] = [{"when": "call", "kind": kind,
                           "module": module, "file": "test.py"}]
     repo = Path.cwd()
-    prose = rt._counts(MemoryXML(root), repo, (repo,))
-    typed = rt._counts(MemoryXML(root), repo, (repo,), records)
+    prose = bound_counts(MemoryXML(root), repo, (repo,), scratch=tmp_path, capture_records=records)
+    typed = bound_counts(MemoryXML(root), repo, (repo,), records, scratch=tmp_path, capture_records=records)
     assert rt._judge(1, prose, "", []) == rt.FAILED
     verdict = rt._judge(1, typed, "", [])
     assert verdict == rt.FAILED, (verdict, typed)

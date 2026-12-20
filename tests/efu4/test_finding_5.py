@@ -31,7 +31,10 @@ def test_literal_pytest_identity_cannot_borrow_a_negative_control(tmp_path, monk
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     code = pytest.main([*selections, "-q", "-p", "no:cacheprovider", "-c", str(config),
                         "--rootdir", str(tmp_path), "--junitxml", str(xml)], plugins=[namespace["_Counted"]()])
-    counts = runner._progress(runner._counts(xml, tmp_path, (tmp_path,)), counted)
+    from tests.import_capture_fixtures import bound_counts
+    # restated (lead ruling, 0.5.1): preserve the recorder's literal identities with bound import context.
+    counts = runner._progress(bound_counts(xml, tmp_path, (tmp_path,), scratch=tmp_path,
+                                          capture_records=runner._failure_records(counted)), counted)
     baseline = {**{key: value for key, value in counts.items() if key in runner.REPORT_FIELDS},
                 "verdict": runner._judge(code, counts, "", []), "rootdir": "", "said": "", "output": "",
                 "isolation": {"backend": "recorded-review-fixture"}}

@@ -5,6 +5,8 @@ No report under test is a hand-written replacement for a runner result.
 """
 from __future__ import annotations
 
+from tests.import_capture_fixtures import captured_process
+
 import ast
 import json
 import sys
@@ -181,7 +183,7 @@ def test_the_observation_exit_writes_a_record_of_the_schema(tmp_path, monkeypatc
 ])
 def test_each_execution_path_writes_a_valid_report(process, monkeypatch, copied, kind, want):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, kind, kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, kind, kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=copied,
                   python=sys.executable, scratch_dir=scratch)
     assert raw["verdict"] == want
@@ -216,7 +218,7 @@ def test_copy_failure_writes_an_explicit_not_run_report(process, monkeypatch, ap
 @pytest.mark.parametrize("kind,want", [("interrupted", "inconsistent_report"), ("interrupted_failure", "failed")])
 def test_an_interrupted_process_keeps_its_incomplete_phases_unknown(process, monkeypatch, kind, want):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, kind, kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, kind, kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert raw["verdict"] == want
@@ -241,7 +243,7 @@ def test_post_process_snapshot_exits_keep_the_full_report(process, monkeypatch, 
             (repo / "test_calc.py").write_text("changed\n", encoding="utf-8")
         return code
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=kind != "git_unreadable",
                   python=sys.executable, scratch_dir=scratch)
     assert raw["verdict"] == want
@@ -267,7 +269,7 @@ def test_every_replay_exit_builds_a_schema_report(process, monkeypatch, kind):
     kinds = iter(["failed"] if kind == "baseline_failed" else ["passed", "no_tests_collected" if kind == "mismatch"
                                                                 else "failed" if kind == "failed" else "passed"])
     monkeypatch.setattr(rt, "_git", git)
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, kw["cwd"], next(kinds), kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, kw["cwd"], next(kinds), kw["log"])))
     if kind == "limit":
         monkeypatch.setattr(rt, "MAX_DERIVED", 0)
     if kind == "budget":
@@ -284,7 +286,7 @@ def test_every_replay_exit_builds_a_schema_report(process, monkeypatch, kind):
 
 def test_no_phase_shape_is_explicit_and_never_supports_a_ran_verdict(process, monkeypatch):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, "could_not_start", kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, "could_not_start", kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert raw["rootdir"] == "" and raw["test_outcomes"] is None
@@ -302,7 +304,7 @@ def test_no_phase_shape_is_explicit_and_never_supports_a_ran_verdict(process, mo
 
 def test_an_invalid_no_phase_report_cannot_be_sanitized_by_projection(process, monkeypatch):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, "timed_out", kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, "timed_out", kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     raw["seconds"] = False

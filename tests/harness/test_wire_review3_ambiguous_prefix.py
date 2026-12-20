@@ -6,10 +6,12 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from _pytest.junitxml import LogXML
 from _pytest.reports import TestReport as PytestReport
 
+from tests.import_capture_fixtures import bound_counts
+
 from g6.workforce import repo_tests as rt
 
 
-def test_ambiguous_prefix_never_rebinds_records_to_another_test():
+def test_ambiguous_prefix_never_rebinds_records_to_another_test(tmp_path):
     repo = Path.cwd()
     writer = LogXML("unused.xml", prefix="ci", family="xunit2")
     records = {}
@@ -42,8 +44,8 @@ def test_ambiguous_prefix_never_rebinds_records_to_another_test():
             assert mode == "rb"
             return BytesIO(tostring(root))
 
-    prose = rt._counts(MemoryXML(), repo, (repo,))
+    prose = bound_counts(MemoryXML(), repo, (repo,), scratch=tmp_path, capture_records=records)
     assert rt._judge(1, prose, "", []) == rt.FAILED
-    typed = rt._counts(MemoryXML(), repo, (repo,), records)
+    typed = bound_counts(MemoryXML(), repo, (repo,), records, scratch=tmp_path, capture_records=records)
     observed = rt._judge(1, typed, "", [])
     assert observed == rt.FAILED, (observed, typed)

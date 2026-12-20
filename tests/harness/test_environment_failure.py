@@ -249,7 +249,8 @@ def test_real_runner_wires_only_its_own_control_observation(tmp_path, monkeypatc
     monkeypatch.setattr(repo_tests, "confine_refused", lambda *args: "")
     monkeypatch.setattr(repo_tests, "_bounded", execute)
     monkeypatch.setattr(repo_tests, "_output", lambda *args: "")
-    monkeypatch.setattr(repo_tests, "_counts", lambda *args: counts)
+    # restated (lead ruling, 0.5.1): the recorded tally accepts additive launch-custody context.
+    monkeypatch.setattr(repo_tests, "_counts", lambda *args, **_: counts)
     monkeypatch.setattr(repo_tests, "_progress", lambda *args: counts)
     monkeypatch.setattr(repo_tests, "_loaded", lambda *args: ({}, True))
     monkeypatch.setattr(repo_tests, "_loaded_inside", lambda *args: None)

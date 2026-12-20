@@ -204,7 +204,10 @@ def test_real_pytest_reports_flow_through_g6_progress(tmp_path, case):
     status = pytest.main([str(tmp_path / filename), "-q", "--capture=sys", "--import-mode=importlib",
                           "-p", "no:cacheprovider", "-c", str(config), "--junitxml=" + str(junit)], plugins=[counted])
     assert int(status) == shape["exitstatus"]
-    counts = rt._counts(junit, tmp_path, (tmp_path,))
+    from tests.import_capture_fixtures import bound_counts
+    # restated (lead ruling, 0.5.1): this in-process producer needs an explicit bound failure context.
+    counts = bound_counts(junit, tmp_path, (tmp_path,), scratch=tmp_path,
+                          capture_records=rt._failure_records(path))
     progress = rt._progress(counts, path)
     want, expected_counts, *run_verdict = EXPECTED[case]  # R-S1/R-S2
     verdict = rt._judge(int(status), progress, "", [])

@@ -9,6 +9,8 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 import pytest
 from _pytest.junitxml import LogXML
 
+from tests.import_capture_fixtures import bound_counts
+
 from g6.workforce import repo_tests as rt
 
 
@@ -80,8 +82,8 @@ def test_partial_records_do_not_hide_strict_xpass(tmp_path):
             return BytesIO(tostring(root))
 
     repo = Path.cwd()
-    prose = rt._counts(MemoryXML(), repo, (repo,))
+    prose = bound_counts(MemoryXML(), repo, (repo,), scratch=tmp_path, capture_records=counted.records)
     assert rt._judge(code, prose, "", []) == rt.FAILED
-    typed = rt._counts(MemoryXML(), repo, (repo,), counted.records)
+    typed = bound_counts(MemoryXML(), repo, (repo,), counted.records, scratch=tmp_path, capture_records=counted.records)
     observed = rt._judge(code, typed, "", [])
     assert observed == rt.FAILED, (observed, typed)

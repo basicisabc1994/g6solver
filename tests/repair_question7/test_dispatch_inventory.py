@@ -1,7 +1,6 @@
 """Source text has no execution authority, even when every dispatcher field is planted."""
 import ast
 import inspect
-import subprocess
 
 import pytest
 
@@ -9,6 +8,7 @@ from g6.core import confine
 from g6.harness import behaviour_runner as runner, executable_scenario as es, verification_search as vs
 from g6.workforce import repo_tests as rt
 from tests.repair_question2.helpers import candidate, repo, TASK
+from tests.repo_test_execution import execute
 
 
 NAMES = ('TEMPLATE', 'BINDINGS', 'option', '_program', 'scenario', 'CODE_Z85',
@@ -45,10 +45,6 @@ def test_free_form_literals_never_replace_the_source(tmp_path, monkeypatch, name
     assert 'SOURCE_MUST_DECIDE_THIS_FAILURE' in got['output'], got
 
 
-def execute(command, *, cwd, env, timeout_s, log, **kwargs):
-    child = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout_s)
-    log.write_bytes(child.stdout + child.stderr)
-    return child.returncode
 
 
 def test_inventory_dispatch_has_only_host_held_authority():

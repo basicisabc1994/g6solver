@@ -5,6 +5,8 @@ may lose evidence; named additions to typed evidence are checked exactly below.
 """
 from __future__ import annotations
 
+from tests.import_capture_fixtures import captured_process
+
 import hashlib
 import json
 import sys
@@ -108,6 +110,14 @@ def intended_reading(before, case, raw, *, completion_evidence=None):
         if case == "collection_error":
             expected["verdicts"][NODE]["observation"] = "error"
             expected["observations"][NODE] = "error"
+            # restated (lead ruling, 0.5.1): the recorded child now binds its collector's import failure (as the
+            # bootstrap does); the missing module is absent from the repository, so the 0.5.0 environment
+            # classification adds its two named fields, pinned exactly. Verdict, result and detail stay released.
+            expected["search"]["unresolved_imports"] = ["fixture_missing_dependency"]
+            expected["search"]["reason"] = "environment"
+            if raw.get("python_sources") is not None:
+                # A copy run also keeps its pre-run Python source inventory beside the unresolved name.
+                expected["search"]["python_sources"] = ["test_calc.py"]
     elif case in {"timeout_completed_body", "copy_timeout"}:
         # Its body completed, so its persisted verdict stays passed. The timed
         # out run cannot supply a supporting observation.
@@ -221,7 +231,7 @@ def test_typed_failure_records_have_exact_completion_evidence(
         kw["log"].write_text("", encoding="utf-8")
         return 1
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert rt.read_report(raw).valid, raw
@@ -260,7 +270,7 @@ def test_producer_report_consumer_parity(process, monkeypatch, kind, copied):
             }), encoding="utf-8")
         return None if kind.startswith("timeout_") else code
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=copied,
                   python=sys.executable, scratch_dir=scratch)
     assert_parity(raw, case=kind)
@@ -273,7 +283,7 @@ def test_projection_retains_the_started_timeout_and_the_unreached_check(process,
         emit(cmd, repo, "interrupted", kw["log"])
         return None
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     (repo / OTHER.partition("::")[0]).write_text("def test_other(): pass\n", encoding="utf-8")
     raw = rt._run(repo, [NODE, OTHER],
                   roots=(), timeout_s=10, network=False, copied=True, python=sys.executable, scratch_dir=scratch)
@@ -295,7 +305,7 @@ def test_the_outside_loaded_regression_fixture_records_the_distinction_in_fields
 
 def test_receipt_report_fields_keep_their_released_meaning(process, monkeypatch):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, "passed", kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, "passed", kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     monkeypatch.setattr(receipt_store, "_executable", lambda value: {"path": value})
@@ -330,7 +340,7 @@ def test_every_scalar_and_phase_consumer_distinction_is_in_the_schema():
 
 def test_all_declared_annotations_survive_projection_with_their_released_values(process, monkeypatch):
     repo, scratch = process
-    monkeypatch.setattr(rt, "_bounded", lambda cmd, **kw: emit(cmd, repo, "passed", kw["log"]))
+    monkeypatch.setattr(rt, "_bounded", captured_process(lambda cmd, **kw: emit(cmd, repo, "passed", kw["log"])))
     raw = rt._run(repo, [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     for name, field in rt.REPORT_FIELDS.items():
@@ -414,7 +424,7 @@ def test_each_producer_phase_value_keeps_released_consumer_distinctions(process,
         kw["log"].write_text("", encoding="utf-8")
         return 1 if failures else 0
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [NODE, OTHER] if cleanup_skipped else [NODE], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert rt.read_report(raw).valid
@@ -444,7 +454,7 @@ def test_a_collection_error_beside_a_complete_body_retains_both_distinctions(pro
             'test_broken.py:1: ValueError: broken</error></testcase></testsuite>', encoding="utf-8")
         return 2
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [NODE, "test_broken.py"], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert raw["verdict"] == "failed" and rt.read_report(raw).valid
@@ -490,7 +500,7 @@ def test_replay_persisted_fields_keep_the_exact_failure_disposition(process, mon
         kw["log"].write_text("", encoding="utf-8")
         return 1
 
-    monkeypatch.setattr(rt, "_bounded", bounded)
+    monkeypatch.setattr(rt, "_bounded", captured_process(bounded))
     raw = rt._run(repo, [file], roots=(), timeout_s=10, network=False, copied=True,
                   python=sys.executable, scratch_dir=scratch)
     assert rt.read_report(raw).valid

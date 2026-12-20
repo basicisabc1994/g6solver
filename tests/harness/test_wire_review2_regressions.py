@@ -9,6 +9,8 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from _pytest.junitxml import LogXML
 from _pytest.reports import CollectReport
 
+from tests.import_capture_fixtures import bound_counts
+
 from g6.workforce import repo_tests as rt
 
 
@@ -47,7 +49,7 @@ class MemoryXML:
         return BytesIO(self.data)
 
 
-def test_junit_prefix_does_not_hide_a_repository_syntax_error():
+def test_junit_prefix_does_not_hide_a_repository_syntax_error(tmp_path):
     repo = Path.cwd()
     filename = str(repo / "broken.py")
     # This is pytest's actual writer, including its configured --junit-prefix.
@@ -78,8 +80,8 @@ def test_junit_prefix_does_not_hide_a_repository_syntax_error():
     record = namespace["_Counted"].record(SimpleNamespace(), report, error)
     records = {report.nodeid: [record]}
     assert record["when"] == "collect"
-    assert rt._judge(2, rt._counts(MemoryXML(root), repo, (repo,)), "", []) == rt.FAILED
+    assert rt._judge(2, bound_counts(MemoryXML(root), repo, (repo,), scratch=tmp_path, capture_records=records), "", []) == rt.FAILED
 
-    counts = rt._counts(MemoryXML(root), repo, (repo,), records)
+    counts = bound_counts(MemoryXML(root), repo, (repo,), records, scratch=tmp_path, capture_records=records)
     verdict = rt._judge(2, counts, "", [])
     assert verdict == rt.FAILED, (verdict, counts)

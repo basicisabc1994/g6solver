@@ -48,10 +48,8 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(confine, "plan", lambda *a: confine.Plan("recorded-process", ""))
     monkeypatch.setattr(rt, "interpreter", lambda repo: sys.executable)
 
-    def bounded(cmd, *, cwd, env, timeout_s, log, confined=None):
-        with open(log, "wb") as sink:
-            return subprocess.run(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT,
-                                  timeout=timeout_s).returncode
+    # restated (lead ruling, 0.5.1): retain the real child pid with its import-capture receipts.
+    from tests.repo_test_execution import execute as bounded
 
     monkeypatch.setattr(rt, "_bounded", bounded)
     monkeypatch.setenv("G6_MCP_SENSITIVE", "patch_review.review")
