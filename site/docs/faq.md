@@ -124,8 +124,10 @@ you choose one, and never picks a paid provider for you. Many components, and 6 
 need no model at all.
 
 ### Does my data leave my computer?
-Only what you send to the model you chose. G6 has no telemetry and no server of ours. Everything it stores is in one
-folder, `$G6_HOME` (by default `.g6` in your home folder).
+What G6 gives an AI model goes to the model you chose. When G6 uses your Claude Code or Codex, that program also sends
+your own instruction files to its provider: Claude Code your `CLAUDE.md`, your rules and its saved memory, Codex your
+`AGENTS.md`. Keep nothing in them that should not be sent. G6 has no telemetry and no server of ours. Everything it
+stores is in one folder, `$G6_HOME` (by default `.g6` in your home folder).
 
 ## Results and labels
 
